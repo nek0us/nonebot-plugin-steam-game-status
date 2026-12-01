@@ -1,7 +1,41 @@
+import asyncio
+import os
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
+
+
+def _save_grayscale_png(source: bytes | Path, cache_file: Path) -> None:
+    """Decode and save a grayscale cache variant without touching the event loop."""
+    import io
+    from PIL import Image
+
+    image_source = io.BytesIO(source) if isinstance(source, bytes) else source
+    temporary_file: Path | None = None
+    with Image.open(image_source) as image:
+        output = io.BytesIO()
+        grayscale_image = image.convert("L")
+        try:
+            grayscale_image.save(output, format="PNG")
+        finally:
+            grayscale_image.close()
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=cache_file.parent, prefix=f".{cache_file.name}.",
+            suffix=".tmp", delete=False,
+        ) as temporary:
+            temporary_file = Path(temporary.name)
+            temporary.write(output.getbuffer())
+        os.replace(temporary_file, cache_file)
+        temporary_file = None
+    finally:
+        if temporary_file is not None:
+            try:
+                temporary_file.unlink()
+            except OSError:
+                pass
 
 
 def _image_suffix(url: str, content_type: str = "") -> str:
@@ -63,10 +97,7 @@ async def get_cached_image_url(url: str, *, grayscale: bool = False) -> str:
             if parsed_original_url.scheme == "file":
                 original_file = Path(url2pathname(parsed_original_url.path))
                 if original_file.exists():
-                    from PIL import Image
-
-                    image = Image.open(original_file).convert("L")
-                    image.save(cache_file, format="PNG")
+                    await asyncio.to_thread(_save_grayscale_png, original_file, cache_file)
                     return cache_file.resolve().as_uri()
 
         async with http_client() as client:
@@ -76,14 +107,10 @@ async def get_cached_image_url(url: str, *, grayscale: bool = False) -> str:
 
         content_type = response.headers.get("content-type", "")
         if grayscale:
-            from PIL import Image
-            import io
-
-            image = Image.open(io.BytesIO(response.content)).convert("L")
             cache_file = build_image_resource_cache_file(
                 image_resource_cache_dir, url, True, content_type
             )
-            image.save(cache_file, format="PNG")
+            await asyncio.to_thread(_save_grayscale_png, response.content, cache_file)
         else:
             cache_file = build_image_resource_cache_file(
                 image_resource_cache_dir, url, False, content_type

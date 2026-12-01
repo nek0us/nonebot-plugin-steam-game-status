@@ -20,6 +20,7 @@ from nonebot.plugin import inherit_supported_adapters
 from arclet.alconna import Alconna, Option, Args, CommandMeta, AllParam
 
 require("nonebot_plugin_alconna")
+require("nonebot_plugin_htmlkit")
 from .member_events import parse_member_leave
 from .duration import format_playtime_duration
 from .utils import http_client, driver, HTTPClientSession, to_enum
@@ -89,7 +90,6 @@ from nonebot_plugin_alconna.uniseg import UniMessage, CustomNode, Reference, Msg
 require("nonebot_plugin_apscheduler")
 from nonebot_plugin_apscheduler import scheduler  # noqa: E402
 
-require("nonebot_plugin_htmlrender")
 
 # 仅用于“无游戏”连续确认；重启后清空会更保守地延迟一次停止播报。
 pending_stop_counts: Dict[str, Dict[str, int]] = {}
@@ -250,6 +250,13 @@ async def steam_link_handle(target: MsgTarget, matcher: Matcher, appid: Match[st
     except Exception as e:
         logger.warning(f"steam app_id: {app_id} 解析失败：{e.args}")
         await matcher.send(f"steam app_id：{app_id} 解析失败 {config_steam.steam_tail_tone}")
+
+
+@driver.on_shutdown
+async def _shutdown_steam_rendering():
+    from .rendering import shutdown_rendering
+
+    await shutdown_rendering()
 
 
 @driver.on_startup

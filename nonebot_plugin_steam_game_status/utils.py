@@ -3,7 +3,6 @@ from typing import AsyncIterator
 from contextlib import asynccontextmanager
 from nonebot.internal.driver import HTTPClientMixin, HTTPClientSession
 from nonebot_plugin_alconna.uniseg import SupportAdapter
-from playwright.async_api import async_playwright, Browser, BrowserContext
 
 from .config import config_steam, get_steam_api_domain
 from .source import group_list
@@ -17,7 +16,6 @@ async def http_client(**kwargs) -> AsyncIterator[HTTPClientSession]:
         "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/111.0",
         "Accept":"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language":"zh-CN,zh;q=0.8,zh-TW;q=0.7,zh-HK;q=0.5,en-US;q=0.3,en;q=0.2",
-        "Accept-Encoding":"gzip, deflate, br",
         "Connection":"keep-alive",
         "Referer":f"https://{get_steam_api_domain()}/ISteamUser/GetPlayerSummaries/v0002/",
         "TE":"trailers"
@@ -48,18 +46,3 @@ def get_target(group_id: str) -> ModTarget:
         adapter=to_enum(adapter_name)
         )
     return target
-
-
-@asynccontextmanager
-async def playwright_context() -> AsyncIterator[BrowserContext]:
-    async with async_playwright() as pw:
-        browser: Browser = await pw.chromium.launch(
-            headless=True,
-            proxy={"server": config_steam.steam_proxy} if config_steam.steam_proxy else None,
-            )
-        context: BrowserContext = await browser.new_context()
-        try:
-            yield context
-        finally:
-            await context.close()
-            await browser.close()

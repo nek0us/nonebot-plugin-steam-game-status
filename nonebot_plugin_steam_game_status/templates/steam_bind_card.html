@@ -12,9 +12,8 @@
         }
 
         .bind-card {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
+            display: block;
+            text-align: center;
             /* 竖向卡片，背景色稍亮一些 */
             background: linear-gradient(180deg, #171a21 0%, #2a475e 100%);
             width: 300px;
@@ -41,7 +40,9 @@
         /* 头像区域 */
         .avatar-box {
             position: relative;
-            margin-bottom: 15px;
+            width: 128px;
+            height: 128px;
+            margin: 0 auto 15px;
         }
 
         .avatar {
@@ -83,28 +84,15 @@
             color: #8f98a0;
         }
 
-        /* 背景装饰 */
-        .bg-icon {
-            position: absolute;
-            top: -20px;
-            left: -20px;
-            font-size: 150px;
-            color: rgba(255, 255, 255, 0.03);
-            pointer-events: none;
-            z-index: 0;
-            transform: rotate(25deg);
-        }
     </style>
 </head>
 <body>
     <div class="bind-card">
-        <div class="bg-icon">#</div>
         <div class="title">绑定成功</div>
 
         <div class="avatar-box">
             <img
                 src="{{ avatar_url }}"
-                onerror="this.onerror=null;this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22 viewBox%3D%220 0 100 100%22%3E%3Crect width%3D%22100%25%22 height%3D%22100%25%22 fill%3D%22%232a475e%22%2F%3E%3Ctext x%3D%2250%25%22 y%3D%2250%25%22 dominant-baseline%3D%22middle%22 text-anchor%3D%22middle%22 font-family%3D%22Microsoft YaHei%22 font-size%3D%2230%22 fill%3D%22%238f98a0%22%3E头像%3C%2Ftext%3E%3C%2Fsvg%3E';this.style.padding='0';this.style.objectFit='cover';"
                 class="avatar"
             >
         </div>

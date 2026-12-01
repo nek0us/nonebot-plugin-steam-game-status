@@ -404,17 +404,21 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
             return url
 
         cache.get_cached_image_url = get_cached_image_url
-        htmlrender = types.ModuleType("nonebot_plugin_htmlrender")
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
 
-        async def template_to_pic(**kwargs):
+        async def template_to_image(**kwargs):
             captured_classes.append(kwargs["templates"]["card_class"])
             return b"png"
 
-        htmlrender.template_to_pic = template_to_pic
+        async def fetch_image_bytes(url):
+            return None
+
+        rendering.template_to_image = template_to_image
+        rendering.fetch_image_bytes = fetch_image_bytes
         modules = {
             "nonebot": types.ModuleType("nonebot"),
             "nonebot.log": self._logger_module(),
-            "nonebot_plugin_htmlrender": htmlrender,
+            "nonebot_plugin_steam_game_status.rendering": rendering,
             "nonebot_plugin_steam_game_status.config": config,
             "nonebot_plugin_steam_game_status.cache": cache,
         }
@@ -451,13 +455,6 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
                 cache_paths.append(name)
                 return FakeCacheFile(name)
 
-        class FakePlaywrightContext:
-            async def __aenter__(self):
-                raise AssertionError("cache hit must not start Playwright")
-
-            async def __aexit__(self, *args):
-                return None
-
         config = types.ModuleType("nonebot_plugin_steam_game_status.config")
         settings = types.SimpleNamespace(
             steam_card_watermark=False,
@@ -474,8 +471,6 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         config.config_steam = settings
         source = types.ModuleType("nonebot_plugin_steam_game_status.source")
         source.dynamic_card_cache_dir = FakeCacheDir()
-        utils = types.ModuleType("nonebot_plugin_steam_game_status.utils")
-        utils.playwright_context = FakePlaywrightContext
         pil = types.ModuleType("PIL")
         pil.Image = object()
         modules = {
@@ -484,7 +479,6 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
             "PIL": pil,
             "nonebot_plugin_steam_game_status.config": config,
             "nonebot_plugin_steam_game_status.source": source,
-            "nonebot_plugin_steam_game_status.utils": utils,
         }
 
         async def render_both():
@@ -501,6 +495,236 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(cache_paths), 2)
         self.assertNotEqual(cache_paths[0], cache_paths[1])
         self.assertEqual([path.endswith(".gif") for path in cache_paths], [True, True])
+
+    async def test_dynamic_composition_preserves_timing_and_grayscale_without_browser(self):
+        from PIL import Image
+        import io
+        calls = []
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        async def template_to_image(**kwargs):
+            calls.append(kwargs)
+            output = io.BytesIO()
+            Image.new("RGBA", (520, 144), "#202020").save(output, "PNG")
+            return output.getvalue()
+        rendering.template_to_image = template_to_image
+        cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
+        async def get_cached_image_url(url, **kwargs): return url
+        cache.get_cached_image_url = get_cached_image_url
+        config = types.ModuleType("nonebot_plugin_steam_game_status.config")
+        config.config_steam = types.SimpleNamespace(steam_dynamic_card_preserve_avatar_gif_timing=True)
+        modules = {
+            "nonebot_plugin_steam_game_status.rendering": rendering,
+            "nonebot_plugin_steam_game_status.cache": cache,
+            "nonebot_plugin_steam_game_status.config": config,
+        }
+        frames = [(Image.new("RGB", (32, 32), "red"), 80),
+                  (Image.new("RGB", (32, 32), "blue"), 140)]
+        async def compose():
+            return await card._render_dynamic_steam_card_with_avatar_frames(
+                template_html="unused", avatar_frames=frames, player_name="p", game_name="g",
+                action_text="a", card_class="compact grayscale-avatar stopped",
+                viewport_width=260, viewport_height=72, background_url="",
+                timeout_ms=500,
+            )
+        data = await self._run_with_stubs(modules, compose)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("nonebot_plugin_htmlrender", sys.modules)
+        gif = Image.open(io.BytesIO(data))
+        self.assertEqual(gif.size, (520, 144))
+        self.assertEqual(gif.n_frames, 2)
+        self.assertEqual([gif.seek(i) or gif.info["duration"] for i in range(gif.n_frames)], [80, 140])
+        gif.seek(0)
+        r, g, b = gif.convert("RGB").getpixel((50, 50))
+        self.assertEqual(r, g)
+        self.assertEqual(g, b)
+
+    async def test_dynamic_transparent_frame_does_not_retain_first_avatar(self):
+        from PIL import Image
+        import io
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        async def template_to_image(**kwargs):
+            output = io.BytesIO()
+            Image.new("RGBA", (520, 144), "#202020").save(output, "PNG")
+            return output.getvalue()
+        rendering.template_to_image = template_to_image
+        cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
+        async def get_cached_image_url(url, **kwargs): return url
+        cache.get_cached_image_url = get_cached_image_url
+        modules = {"nonebot_plugin_steam_game_status.rendering": rendering,
+                   "nonebot_plugin_steam_game_status.cache": cache}
+        opaque = Image.new("RGBA", (32, 32), "red")
+        transparent = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        async def compose():
+            return await card._render_dynamic_steam_card_with_avatar_frames(
+                template_html="unused", avatar_frames=[(opaque, 100), (transparent, 120)],
+                player_name="p", game_name="g", action_text="a", card_class="compact",
+                viewport_width=260, viewport_height=72, background_url="", timeout_ms=500,
+            )
+        data = await self._run_with_stubs(modules, compose)
+        gif = Image.open(io.BytesIO(data))
+        gif.seek(1)
+        r, g, b = gif.convert("RGB").getpixel((50, 50))
+        self.assertEqual((r, g, b), (32, 32, 32))
+
+    async def test_dynamic_alpha_compositing_matches_original_paste_semantics(self):
+        from PIL import Image, ImageOps, ImageDraw, ImageChops
+        import io
+        import random
+        rng = random.Random(11)
+        base = Image.new("RGBA", (520, 144))
+        base.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256), 255)
+                      for _ in range(520 * 144)])
+        base_bytes_io = io.BytesIO()
+        base.save(base_bytes_io, "PNG")
+        avatars = []
+        for seed, duration in ((30, 70), (160, 130)):
+            avatar = Image.new("RGBA", (52, 52))
+            avatar.putdata([((seed + x * 3) % 256, (seed + y * 5) % 256,
+                             (seed + x + y) % 256, (x * 255) // 51)
+                            for y in range(52) for x in range(52)])
+            avatars.append((avatar, duration))
+
+        actual = card._compose_dynamic_gif(base_bytes_io.getvalue(), avatars, "compact")
+        x = y = 20
+        width = height = 104
+        rounded = Image.new("L", (width, height), 0)
+        ImageDraw.Draw(rounded).rounded_rectangle((0, 0, width - 1, height - 1), radius=8, fill=255)
+        expected_frames = []
+        for avatar, _ in avatars:
+            avatar = ImageOps.fit(avatar.convert("RGBA"), (width, height))
+            mask = ImageChops.multiply(avatar.getchannel("A"), rounded)
+            frame = base.copy()
+            frame.paste(avatar, (x, y), mask)
+            ImageDraw.Draw(frame).rounded_rectangle(
+                (x - 6, y - 6, x + width + 5, y + height + 5),
+                radius=12, outline="#90ba3c", width=6,
+            )
+            expected_frames.append(frame)
+        expected_io = io.BytesIO()
+        expected_frames[0].save(
+            expected_io, format="GIF", save_all=True, append_images=expected_frames[1:],
+            duration=[duration for _, duration in avatars], loop=0, disposal=2,
+        )
+        self.assertEqual(actual, expected_io.getvalue())
+
+    async def test_avatar_data_url_validates_bytes_and_falls_back(self):
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        async def fetch_image_bytes(url): return b"not-an-image"
+        rendering.fetch_image_bytes = fetch_image_bytes
+        cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
+        async def get_cached_image_url(url, **kwargs): return url
+        cache.get_cached_image_url = get_cached_image_url
+        modules = {"nonebot_plugin_steam_game_status.rendering": rendering,
+                   "nonebot_plugin_steam_game_status.cache": cache}
+        async def prepare():
+            return await card._prepare_avatar_data_url("broken", grayscale=True)
+        data_url = await self._run_with_stubs(modules, prepare)
+        self.assertTrue(data_url.startswith("data:image/png;base64,"))
+
+    async def test_grayscale_background_is_gray_after_overlay(self):
+        from PIL import Image
+        import io
+        output = io.BytesIO()
+        Image.new("RGB", (20, 10), "red").save(output, "PNG")
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        async def fetch_image_bytes(url): return output.getvalue()
+        rendering.fetch_image_bytes = fetch_image_bytes
+        async def prepare():
+            return await card._prepare_background_style("fake", 10, 8, grayscale=True)
+        style = await self._run_with_stubs(
+            {"nonebot_plugin_steam_game_status.rendering": rendering}, prepare
+        )
+        encoded = style.split("base64,", 1)[1].split("'", 1)[0]
+        image = Image.open(io.BytesIO(__import__("base64").b64decode(encoded))).convert("RGB")
+        r, g, b = image.getpixel((5, 4))
+        self.assertEqual(r, g)
+        self.assertEqual(g, b)
+
+    async def test_binding_avatar_png_is_circular_with_transparent_corners(self):
+        from PIL import Image
+        import io
+        source = io.BytesIO()
+        Image.new("RGBA", (40, 20), (220, 30, 50, 255)).save(source, "PNG")
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        async def fetch_image_bytes(url): return source.getvalue()
+        rendering.fetch_image_bytes = fetch_image_bytes
+        cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
+        async def get_cached_image_url(url, **kwargs): return url
+        cache.get_cached_image_url = get_cached_image_url
+        modules = {"nonebot_plugin_steam_game_status.rendering": rendering,
+                   "nonebot_plugin_steam_game_status.cache": cache}
+        async def prepare():
+            return await card._prepare_avatar_data_url("avatar", circular=True)
+        data_url = await self._run_with_stubs(modules, prepare)
+        image = Image.open(io.BytesIO(__import__("base64").b64decode(data_url.split(",", 1)[1])))
+        self.assertEqual(image.getpixel((0, 0))[3], 0)
+        self.assertGreater(image.getpixel((32, 32))[3], 0)
+
+    async def test_cancelled_dynamic_cpu_job_keeps_slot_until_thread_finishes(self):
+        import threading
+        started = [asyncio.Event(), asyncio.Event()]
+        third_started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def blocked(signal):
+            loop.call_soon_threadsafe(signal.set)
+            release.wait(2)
+            return True
+
+        first = asyncio.create_task(card._run_dynamic_cpu(blocked, started[0]))
+        second = asyncio.create_task(card._run_dynamic_cpu(blocked, started[1]))
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), timeout=1)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        third = asyncio.create_task(card._run_dynamic_cpu(blocked, third_started))
+        await asyncio.sleep(0.05)
+        self.assertFalse(third_started.is_set())
+        release.set()
+        await asyncio.wait_for(third_started.wait(), timeout=1)
+        self.assertTrue(await asyncio.wait_for(second, timeout=1))
+        self.assertTrue(await asyncio.wait_for(third, timeout=1))
+
+    async def test_cancelled_dynamic_cpu_waiter_is_not_submitted(self):
+        import threading
+        started = [asyncio.Event(), asyncio.Event()]
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        submitted = []
+
+        def blocked(index):
+            loop.call_soon_threadsafe(started[index].set)
+            release.wait(2)
+
+        def should_not_run():
+            submitted.append(True)
+
+        first = asyncio.create_task(card._run_dynamic_cpu(blocked, 0))
+        second = asyncio.create_task(card._run_dynamic_cpu(blocked, 1))
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), timeout=1)
+        waiter = asyncio.create_task(card._run_dynamic_cpu(should_not_run))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await asyncio.gather(first, second)
+        await asyncio.sleep(0.05)
+        self.assertEqual(submitted, [])
+
+    async def test_dynamic_cache_atomic_write_failure_preserves_old_file(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as directory:
+            cache_file = Path(directory) / "card.gif"
+            cache_file.write_bytes(b"complete-old-gif")
+            with patch("os.replace", side_effect=OSError("simulated replace failure")):
+                with self.assertRaises(OSError):
+                    card._write_dynamic_cache(cache_file, b"new-gif")
+            self.assertEqual(cache_file.read_bytes(), b"complete-old-gif")
+            self.assertEqual(list(Path(directory).glob("*.tmp")), [])
+            self.assertEqual(list(Path(directory).glob(".*.tmp")), [])
 
 if __name__ == "__main__":
     unittest.main()

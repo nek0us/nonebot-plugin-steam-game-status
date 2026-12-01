@@ -14,42 +14,28 @@
 
         /* 卡片 */
         .steam-card {
-            display: flex;
-            align-items: center;
+            display: block;
             /* Steam 经典深色 */
-            background: linear-gradient(135deg, #1b2838 0%, #171a21 100%);
-            padding: 10px;
+            background-color: #171a21;
+            background-size: cover;
+            background-position: center;
+            padding: 0;
             border-radius: 4px;
             box-sizing: border-box;
             width: 356px;
             min-height: 88px;
+            height: 88px;
             border: 1px solid #2a475e;
             position: relative;
             overflow: hidden;
         }
 
-        .steam-card.game-bg::before {
-            content: "";
-            position: absolute;
-            inset: 0;
-            background-image:
-                linear-gradient(90deg, rgba(23, 26, 33, 0.94) 0%, rgba(23, 26, 33, 0.80) 42%, rgba(23, 26, 33, 0.34) 78%, rgba(23, 26, 33, 0.08) 100%),
-                var(--game-background-url);
-            background-size: cover;
-            background-position: center right;
-            pointer-events: none;
-            z-index: 0;
-        }
-
-        .steam-card.grayscale-background::before {
-            filter: grayscale(1);
-        }
-
-
         .avatar-box {
-            position: relative;
-            margin-right: 12px;
-            flex-shrink: 0;
+            position: absolute;
+            left: 12px;
+            top: 12px;
+            width: 64px;
+            height: 64px;
             z-index: 2;
         }
 
@@ -79,9 +65,9 @@
 
 
         .info-box {
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
+            position: absolute;
+            left: 90px;
+            top: 10px;
             z-index: 2;
             max-width: 240px;
         }
@@ -89,6 +75,7 @@
 
         .player-name {
             font-size: 20px;
+            line-height: 24px;
             font-weight: bold;
             color: #90ba3c;
             margin-bottom: 2px;
@@ -104,6 +91,7 @@
 
         .action-text {
             font-size: 14px;
+            line-height: 18px;
             color: #c6d4df;
             margin-bottom: 4px;
         }
@@ -111,6 +99,7 @@
 
         .game-name {
             font-size: 17px;
+            line-height: 20px;
             color: #ffffff;
             font-weight: 500;
             white-space: nowrap;
@@ -138,13 +127,17 @@
         }
 
         .steam-card.compact {
-            padding: 7px 9px;
+            padding: 0;
             width: 260px;
             min-height: 72px;
+            height: 72px;
         }
 
         .steam-card.compact .avatar-box {
-            margin-right: 8px;
+            left: 9px;
+            top: 9px;
+            width: 52px;
+            height: 52px;
         }
 
         .steam-card.compact .avatar {
@@ -153,20 +146,25 @@
         }
 
         .steam-card.compact .info-box {
+            left: 72px;
+            top: 9px;
             max-width: 176px;
         }
 
         .steam-card.compact .player-name {
             font-size: 16px;
+            line-height: 18px;
         }
 
         .steam-card.compact .action-text {
             font-size: 12px;
+            line-height: 14px;
             margin-bottom: 3px;
         }
 
         .steam-card.compact .game-name {
             font-size: 14px;
+            line-height: 16px;
         }
 
         .steam-card.compact .bg-watermark {
@@ -190,7 +188,6 @@
         <div class="avatar-box">
             <img
                 src="{{ avatar_url }}"
-                onerror="this.onerror=null;this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22 viewBox%3D%220 0 100 100%22%3E%3Crect width%3D%22100%25%22 height%3D%22100%25%22 fill%3D%22%232a475e%22%2F%3E%3Ctext x%3D%2250%25%22 y%3D%2250%25%22 dominant-baseline%3D%22middle%22 text-anchor%3D%22middle%22 font-family%3D%22Microsoft YaHei%22 font-size%3D%2230%22 fill%3D%22%238f98a0%22%3E头像%3C%2Ftext%3E%3C%2Fsvg%3E';this.style.padding='0';this.style.objectFit='cover';"
                 class="avatar"
                 alt="avatar"
             >

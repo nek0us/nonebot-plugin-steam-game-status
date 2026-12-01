@@ -1,9 +1,7 @@
 
 import json
 import random
-import asyncio
 
-from nonebot import require
 from nonebot.log import logger
 from nonebot.adapters import Bot
 from nonebot.internal.driver import Request
@@ -16,7 +14,9 @@ from typing import Dict, List, Optional, Tuple
 from .avatar import resolve_animated_avatar_url
 from .config import bot_name, get_steam_api_domain, get_steam_store_domain
 from .model import SafeResponse, ModTarget
-from .utils import config_steam, http_client, get_target, playwright_context, HTTPClientSession
+from .utils import config_steam, http_client, get_target, HTTPClientSession
+from .rendering import html_to_image
+from .playtime_wall import SteamPlaytimeUnavailableError, build_playtime_wall
 from .source import (
     HTML_TEMPLATE,
     gameid2name,
@@ -43,12 +43,6 @@ from .source import (
     inactive_groups,
     inactive_groups_file,
     )
-require("nonebot_plugin_htmlrender")
-from nonebot_plugin_htmlrender import html_to_pic  # noqa: E402
-
-class SteamPlaytimeUnavailableError(Exception):
-    """Steam 游戏时长拼图不可用。"""
-
 
 async def steam_link_rule() -> bool:
     if config_steam.steam_plugin_enabled and config_steam.steam_link_enabled:
@@ -95,15 +89,13 @@ async def generate_image(html_content: str, width: int = 500) -> bytes:
         content=html_content  # 插入HTML内容
     )
     
-    # 使用html_to_pic生成图片
-    return await html_to_pic(
+    return await html_to_image(
         html=html,
-        wait=1000,
-        type="jpeg",
+        width=width,
+        image_format="jpeg",
         quality=90,
         device_scale_factor=2,
-        screenshot_timeout=30_000,
-        viewport={"width": width, "height": 100}  # 使用相同的宽度
+        timeout_ms=30_000,
     )
 
 
@@ -519,57 +511,8 @@ async def clear_inactive_groups_list(target: Target) -> UniMessage:
         return UniMessage(f"清理steam失联群组列表异常{config_steam.steam_tail_tone}：{e}")
 
 async def get_steam_playtime(steam_id: str) -> bytes:
-    '''通过steam_id获取游戏游玩时长拼图
-    Args:
-        steam_id (str): Steam ID
-    Return:
-        bytes: 渲染后的图片字节'''
-    url = f"https://playtime-panorama.superserio.us/{steam_id}"
-    logger.info(f"Steam 游戏时长拼图获取，ID:{steam_id}, url: {url}")
-    async with playwright_context() as pc:
-        page = await pc.new_page()
-        await page.set_viewport_size({"width": 1920, "height": 1080})
-        try:
-            await asyncio.wait_for(
-                page.goto(
-                    url=url,
-                    wait_until="domcontentloaded",
-                    timeout=config_steam.steam_playtime_timeout_ms + 1000,
-                ),
-                timeout=config_steam.steam_playtime_timeout_ms / 1000,
-            )
-            await asyncio.wait_for(
-                page.wait_for_selector(
-                    "#games-stage",
-                    state="visible",
-                    timeout=config_steam.steam_playtime_timeout_ms + 1000,
-                ),
-                timeout=config_steam.steam_playtime_timeout_ms / 1000,
-            )
-        except asyncio.TimeoutError as e:
-            raise SteamPlaytimeUnavailableError(
-                "拼图服务连接超时，请检查网络或稍后再试"
-            ) from e
-        except Exception as e:
-            logger.warning(f"Steam 游戏时长拼图获取失败，ID:{steam_id}, url: {url}, error: {e}")
-            if "net::err_" in str(e).lower():
-                raise SteamPlaytimeUnavailableError(
-                    "拼图服务网络不可达，请检查网络或代理设置"
-                ) from e
-            games_stage = await page.query_selector("#games-stage")
-            if games_stage and not await games_stage.is_visible():
-                raise SteamPlaytimeUnavailableError(
-                    "没有获取到公开的 Steam 游戏时长数据，可能是个人资料或游戏详情为私密、账号资料未设置，或拼图服务暂时无法生成"
-                ) from e
-            raise SteamPlaytimeUnavailableError(
-                "Steam 游戏时长拼图生成超时，可能是隐私设置、账号资料未设置，或拼图服务暂时不可用"
-            ) from e
-        games_stage = await page.query_selector("#games-stage")
-        if games_stage and await games_stage.is_visible():
-            return await games_stage.screenshot(type="png")
-        raise SteamPlaytimeUnavailableError(
-            "没有获取到公开的 Steam 游戏时长数据，可能是个人资料或游戏详情为私密、账号资料未设置，或拼图服务暂时无法生成"
-        )
+    """Fetch public playtime data over HTTP and render the wall locally."""
+    return await build_playtime_wall(steam_id, timeout_ms=config_steam.steam_playtime_timeout_ms)
 
 async def get_discounted_game_info(app_id: str) -> Tuple[dict, dict]:
     logger.info(f"steam开始检查游戏id {app_id} 是否打折...")

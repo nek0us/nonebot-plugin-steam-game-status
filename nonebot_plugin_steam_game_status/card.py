@@ -7,6 +7,7 @@ import json
 import base64
 import asyncio
 import time
+import weakref
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlencode, urlparse
@@ -30,6 +31,32 @@ _BACKGROUND_LAST_VALID: dict[str, str] = {}
 _BACKGROUND_LOCKS: dict[str, asyncio.Lock] = {}
 _BACKGROUND_SUCCESS_TTL = 24 * 60 * 60
 _BACKGROUND_FAILURE_TTL = 5 * 60
+_DYNAMIC_CPU_SEMAPHORES = weakref.WeakKeyDictionary()
+
+
+def _release_dynamic_cpu_slot(task: asyncio.Task, semaphore: asyncio.Semaphore) -> None:
+    if not task.cancelled():
+        task.exception()
+    semaphore.release()
+
+
+async def _run_dynamic_cpu(func, *args):
+    """Run Pillow work in a thread while retaining capacity through cancellation."""
+    loop = asyncio.get_running_loop()
+    semaphore = _DYNAMIC_CPU_SEMAPHORES.setdefault(loop, asyncio.Semaphore(2))
+    await semaphore.acquire()
+    task = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        result = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(lambda completed: _release_dynamic_cpu_slot(completed, semaphore))
+        raise
+    except BaseException:
+        semaphore.release()
+        raise
+    else:
+        semaphore.release()
+        return result
 
 
 def get_steam_card_layout(game_name: str, *, dynamic: bool = False) -> tuple[str, int, int]:
@@ -197,7 +224,7 @@ def render_steam_card_template(
 ) -> str:
     background_style = ""
     if background_url:
-        background_style = f"--game-background-url: url('{html.escape(background_url, quote=True)}');"
+        background_style = f"background-image: url('{html.escape(background_url, quote=True)}');"
 
     return (
         template_html
@@ -221,12 +248,12 @@ async def render_steam_card(
     stopped: bool = False,
 ) -> Optional[bytes]:
     from nonebot.log import logger
-    from nonebot_plugin_htmlrender import template_to_pic
-    from .cache import get_cached_image_url
+    from .rendering import template_to_image
     from .config import config_steam
 
     try:
-        avatar_url = await get_cached_image_url(avatar_url, grayscale=avatar_grayscale)
+        avatar_url = await _prepare_avatar_data_url(avatar_url, grayscale=avatar_grayscale)
+        from .cache import get_cached_image_url
         if background_url:
             background_url = await get_cached_image_url(
                 background_url, grayscale=background_grayscale
@@ -248,10 +275,10 @@ async def render_steam_card(
             card_class = _append_card_class(card_class, "stopped")
         if avatar_grayscale:
             card_class = _append_card_class(card_class, "grayscale-avatar")
-        background_style = ""
-        if background_url:
-            background_style = f"--game-background-url: url('{html.escape(background_url, quote=True)}');"
-        pic_data = await template_to_pic(
+        background_style = await _prepare_background_style(
+            background_url, viewport_width, viewport_height, background_grayscale
+        )
+        pic_data = await template_to_image(
             template_path=template_path,
             template_name="steam_card.html",
             templates={
@@ -262,16 +289,101 @@ async def render_steam_card(
                 "game_name": game_name,
                 "background_style": background_style,
             },
-            pages={
-                "viewport": {"width": viewport_width, "height": viewport_height},
-                "base_url": f"file://{template_path}",
-            },
-            wait=1,
+            width=viewport_width,
         )
         return pic_data
     except Exception as e:
         logger.error(f"渲染 Steam 卡片失败: {e}")
         return None
+
+
+def _placeholder_avatar_data_url(grayscale: bool = False) -> str:
+    from PIL import Image as PILImage, ImageDraw, ImageOps
+    image = PILImage.new("RGB", (64, 64), "#303943")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((20, 9, 44, 33), fill="#8b969f")
+    draw.ellipse((10, 35, 54, 77), fill="#8b969f")
+    if grayscale:
+        image = ImageOps.grayscale(image).convert("RGB")
+    return _image_to_png_data_url(image)
+
+
+async def _prepare_avatar_data_url(
+    avatar_url: str, *, grayscale: bool = False, circular: bool = False
+) -> str:
+    from .cache import get_cached_image_url
+    from .rendering import fetch_image_bytes
+    from PIL import Image as PILImage, ImageOps
+    try:
+        cached_url = await get_cached_image_url(avatar_url, grayscale=grayscale)
+        raw = await fetch_image_bytes(cached_url)
+        if raw:
+            image = PILImage.open(io.BytesIO(raw)).convert("RGBA")
+            if grayscale:
+                image = ImageOps.grayscale(image).convert("RGBA")
+            if circular:
+                image = _apply_circular_avatar_mask(image)
+            return _image_to_png_data_url(image)
+    except Exception:
+        pass
+    image = PILImage.open(io.BytesIO(base64.b64decode(_placeholder_avatar_data_url(grayscale).split(",", 1)[1]))).convert("RGBA")
+    if circular:
+        image = _apply_circular_avatar_mask(image)
+    return _image_to_png_data_url(image)
+
+
+def _apply_circular_avatar_mask(image: PILImage.Image) -> PILImage.Image:
+    from PIL import Image as PILImage, ImageDraw, ImageOps
+    image = ImageOps.fit(image.convert("RGBA"), (64, 64))
+    circle = PILImage.new("L", image.size, 0)
+    ImageDraw.Draw(circle).ellipse((0, 0, 63, 63), fill=255)
+    alpha = image.getchannel("A")
+    image.putalpha(PILImage.frombytes("L", image.size, bytes(
+        round(a * b / 255) for a, b in zip(alpha.tobytes(), circle.tobytes())
+    )))
+    return image
+
+
+async def _prepare_background_style(
+    background_url: str, width: int, height: int, grayscale: bool = False
+) -> str:
+    """Download and precompose the hero image; CSS filter/background support varies by backend."""
+    if not background_url:
+        return ""
+    from .rendering import fetch_image_bytes
+    try:
+        raw = await fetch_image_bytes(background_url)
+        if not raw:
+            return ""
+        return await _run_dynamic_cpu(_background_image_data_uri, raw, width, height, grayscale)
+    except Exception:
+        from nonebot.log import logger
+        logger.debug("Steam 卡片背景预处理失败，使用纯底色")
+        return ""
+
+
+def _background_image_data_uri(raw: bytes, width: int, height: int, grayscale: bool) -> str:
+    from PIL import Image as PILImage, ImageOps
+    image = PILImage.open(io.BytesIO(raw)).convert("RGBA")
+    image = ImageOps.fit(image, (width, height), centering=(1.0, 0.5))
+    alpha_strip = PILImage.new("L", (width, 1))
+    values = []
+    for x in range(width):
+        t = x / max(1, width - 1)
+        if t < .42:
+            alpha = round(240 + (204 - 240) * t / .42)
+        elif t < .78:
+            alpha = round(204 + (87 - 204) * (t - .42) / .36)
+        else:
+            alpha = round(87 + (20 - 87) * (t - .78) / .22)
+        values.append(alpha)
+    alpha_strip.putdata(values)
+    overlay = PILImage.new("RGBA", (width, height), (23, 26, 33, 255))
+    overlay.putalpha(alpha_strip.resize((width, height), PILImage.Resampling.NEAREST))
+    image = PILImage.alpha_composite(image, overlay)
+    if grayscale:
+        image = ImageOps.grayscale(image).convert("RGBA")
+    return f"background-image: url('{_image_to_png_data_url(image)}');"
 
 
 def _image_to_png_data_url(image: PILImage.Image) -> str:
@@ -302,12 +414,11 @@ def _limit_avatar_gif_frames(
 async def _download_avatar_gif_frames(avatar_url: str) -> Optional[list[tuple[PILImage.Image, int]]]:
     from nonebot.internal.driver import Request
     from nonebot.log import logger
-    from PIL import Image as PILImage, ImageSequence
-
     from .config import config_steam
     from .model import SafeResponse
     from .utils import http_client
 
+    download_started = time.perf_counter()
     try:
         async with http_client() as client:
             res = SafeResponse(await client.request(Request("GET", avatar_url, timeout=30)))
@@ -318,24 +429,127 @@ async def _download_avatar_gif_frames(avatar_url: str) -> Optional[list[tuple[PI
     if res.status_code != 200 or not isinstance(res.content, bytes):
         logger.debug(f"Steam 动态头像 GIF 下载失败，状态码:{res.status_code}")
         return None
+    logger.debug(
+        f"Steam 动态头像下载完成: {(time.perf_counter() - download_started) * 1000:.1f}ms, "
+        f"bytes={len(res.content)}"
+    )
 
+    decode_started = time.perf_counter()
     try:
-        avatar_gif = PILImage.open(io.BytesIO(res.content))
+        frames = await _run_dynamic_cpu(
+            _decode_avatar_gif_frames, res.content,
+            config_steam.steam_dynamic_card_max_avatar_frames,
+        )
     except Exception as e:
-        logger.debug(f"Steam 动态头像 GIF 读取失败，跳过保留原时序模式：{e.args}")
+        logger.debug(f"Steam 动态头像 GIF 解码失败，跳过保留原时序模式：{e.args}")
         return None
+    logger.debug(
+        f"Steam 动态头像解码完成: {(time.perf_counter() - decode_started) * 1000:.1f}ms, "
+        f"frames={len(frames or [])}"
+    )
+    return frames
 
+
+def _decode_avatar_gif_frames(
+    content: bytes, max_frames: int
+) -> Optional[list[tuple[PILImage.Image, int]]]:
+    from PIL import Image as PILImage, ImageSequence
+    avatar_gif = PILImage.open(io.BytesIO(content))
     if not getattr(avatar_gif, "is_animated", False):
         return None
-
     frames = []
     for frame in ImageSequence.Iterator(avatar_gif):
         duration = int(frame.info.get("duration") or 100)
         frames.append((frame.copy().convert("RGBA"), max(20, duration)))
-
     if not frames:
         return None
-    return _limit_avatar_gif_frames(frames, config_steam.steam_dynamic_card_max_avatar_frames)
+    return _limit_avatar_gif_frames(frames, max_frames)
+
+
+def _sample_avatar_gif_frames(
+    avatar_frames: list[tuple[PILImage.Image, int]],
+    frame_count: int,
+    capture_interval_ms: int,
+    frame_duration_ms: int,
+) -> list[tuple[PILImage.Image, int]]:
+    cycle = sum(duration for _, duration in avatar_frames)
+    sampled = []
+    for index in range(frame_count):
+        timestamp = (index * capture_interval_ms) % max(1, cycle)
+        elapsed = 0
+        chosen = avatar_frames[-1][0]
+        for source_frame, duration in avatar_frames:
+            elapsed += duration
+            if timestamp < elapsed:
+                chosen = source_frame
+                break
+        sampled.append((chosen.copy(), frame_duration_ms))
+    return sampled
+
+
+def _compose_dynamic_gif(
+    base_bytes: bytes,
+    avatar_frames: list[tuple[PILImage.Image, int]],
+    card_class: str,
+) -> bytes:
+    from PIL import Image as PILImage, ImageOps, ImageDraw, ImageChops
+    base = PILImage.open(io.BytesIO(base_bytes)).convert("RGBA")
+    scale = 2
+    x, y, width, height = 10 * scale, 10 * scale, 52 * scale, 52 * scale
+    rounded_mask = PILImage.new("L", (width, height), 0)
+    ImageDraw.Draw(rounded_mask).rounded_rectangle(
+        (0, 0, width - 1, height - 1), radius=4 * scale, fill=255
+    )
+    grayscale_avatar = "grayscale-avatar" in card_class.split()
+    border_color = "#66c0f4" if "stopped" in card_class.split() else "#90ba3c"
+    frames = []
+    for avatar_frame, _ in avatar_frames:
+        avatar = ImageOps.fit(avatar_frame.convert("RGBA"), (width, height))
+        if grayscale_avatar:
+            avatar = ImageOps.grayscale(avatar).convert("RGBA")
+        mask = ImageChops.multiply(avatar.getchannel("A"), rounded_mask)
+        frame = base.copy()
+        frame.paste(avatar, (x, y), mask)
+        ImageDraw.Draw(frame).rounded_rectangle(
+            (x - 3 * scale, y - 3 * scale,
+             x + width + 3 * scale - 1, y + height + 3 * scale - 1),
+            radius=6 * scale, outline=border_color, width=3 * scale,
+        )
+        frames.append(frame)
+    output = io.BytesIO()
+    frames[0].save(
+        output, format="GIF", save_all=True, append_images=frames[1:],
+        duration=[duration for _, duration in avatar_frames], loop=0, disposal=2,
+    )
+    return output.getvalue()
+
+
+def _read_dynamic_cache(cache_file: Path) -> Optional[bytes]:
+    if not cache_file.exists():
+        return None
+    cache_file.touch()
+    return cache_file.read_bytes()
+
+
+def _write_dynamic_cache(cache_file: Path, gif_data: bytes) -> None:
+    import os
+    import tempfile
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=cache_file.parent,
+            prefix=f".{cache_file.name}.", suffix=".tmp", delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(gif_data)
+            temporary_file.flush()
+        os.replace(temporary_path, cache_file)
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 async def _render_dynamic_steam_card_with_avatar_frames(
@@ -349,62 +563,40 @@ async def _render_dynamic_steam_card_with_avatar_frames(
     viewport_width: int,
     viewport_height: int,
     background_url: str,
+    timeout_ms: int,
 ) -> Optional[bytes]:
     from PIL import Image as PILImage
-
-    from .config import config_steam
-    from .utils import playwright_context
-
-    html_content = render_steam_card_template(
-        template_html=template_html,
-        avatar_url=_image_to_png_data_url(avatar_frames[0][0]),
-        player_name=player_name,
-        action_text=action_text,
-        game_name=game_name,
-        card_class=card_class,
-        background_url=background_url,
+    from .rendering import template_to_image
+    from .cache import get_cached_image_url
+    from nonebot.log import logger
+    started = time.perf_counter()
+    template_path = Path(__file__).parent / "templates"
+    transparent_avatar = PILImage.new("RGBA", (64, 64), (0, 0, 0, 0))
+    avatar_url = _image_to_png_data_url(transparent_avatar)
+    grayscale_background = "grayscale-background" in card_class.split()
+    if background_url:
+        background_url = await get_cached_image_url(background_url, grayscale=grayscale_background)
+    background_style = await _prepare_background_style(
+        background_url, viewport_width, viewport_height, grayscale_background
     )
-
-    card_frames = []
-    async with playwright_context() as pc:
-        page = await pc.new_page()
-        await page.set_viewport_size({"width": viewport_width, "height": viewport_height})
-        await page.set_content(
-            html_content,
-            wait_until="networkidle",
-            timeout=config_steam.steam_dynamic_card_timeout_ms,
-        )
-        await page.wait_for_selector(
-            ".steam-card",
-            state="visible",
-            timeout=config_steam.steam_dynamic_card_timeout_ms,
-        )
-        card = await page.query_selector(".steam-card")
-        if not card:
-            return None
-
-        for avatar_frame, _ in avatar_frames:
-            await page.evaluate(
-                "(src) => { document.querySelector('.avatar').src = src; }",
-                _image_to_png_data_url(avatar_frame),
-            )
-            frame_bytes = await card.screenshot(type="png", omit_background=True)
-            card_frames.append(PILImage.open(io.BytesIO(frame_bytes)).convert("RGBA"))
-
-    if not card_frames:
-        return None
-
-    output = io.BytesIO()
-    card_frames[0].save(
-        output,
-        format="GIF",
-        save_all=True,
-        append_images=card_frames[1:],
-        duration=[duration for _, duration in avatar_frames],
-        loop=0,
-        disposal=2,
+    base_started = time.perf_counter()
+    base_bytes = await template_to_image(
+        template_path=str(template_path), template_name="steam_card.html",
+        templates={"card_class": card_class, "avatar_url": avatar_url,
+                   "player_name": player_name, "action_text": action_text,
+                   "game_name": game_name, "background_style": background_style},
+        width=viewport_width, timeout_ms=timeout_ms,
     )
-    return output.getvalue()
+    base_ms = (time.perf_counter() - base_started) * 1000
+    compose_started = time.perf_counter()
+    gif_data = await _run_dynamic_cpu(_compose_dynamic_gif, base_bytes, avatar_frames, card_class)
+    compose_ms = (time.perf_counter() - compose_started) * 1000
+    logger.debug(
+        f"Steam 动态卡片渲染分段: base={base_ms:.1f}ms "
+        f"compose+encode={compose_ms:.1f}ms frames={len(avatar_frames)} "
+        f"bytes={len(gif_data)} total={(time.perf_counter() - started) * 1000:.1f}ms"
+    )
+    return gif_data
 
 
 async def render_dynamic_steam_card(
@@ -419,16 +611,14 @@ async def render_dynamic_steam_card(
 ) -> Optional[bytes]:
     from nonebot.log import logger
 
+    render_started = time.perf_counter()
     from .config import config_steam
     from .source import dynamic_card_cache_dir
-    from .utils import playwright_context
 
     if not config_steam.steam_dynamic_avatar_card or not is_animated_image_url(avatar_url):
         return None
 
     try:
-        from PIL import Image as PILImage
-
         template_path = Path(__file__).parent / "templates"
         template_file = template_path / "steam_card.html"
         if not template_file.exists():
@@ -436,7 +626,7 @@ async def render_dynamic_steam_card(
             return None
 
         template_html = template_file.read_text("utf8")
-        template_digest = hashlib.sha256(template_html.encode("utf8")).hexdigest()
+        template_digest = "htmlkit-pillow-v1:" + hashlib.sha256(template_html.encode("utf8")).hexdigest()
         card_class, viewport_width, viewport_height = get_steam_card_layout(game_name, dynamic=True)
         if config_steam.steam_card_watermark:
             card_class = _append_card_class(card_class, "show-watermark")
@@ -484,83 +674,41 @@ async def render_dynamic_steam_card(
             background_url=background_url,
         )
         cache_file = dynamic_card_cache_dir / f"{cache_key}.gif"
-        if config_steam.steam_dynamic_card_cache and cache_file.exists():
-            cache_file.touch()
-            logger.debug(f"Steam 动态卡片缓存命中: {cache_key}")
-            return cache_file.read_bytes()
-
-        if preserve_avatar_timing:
-            avatar_frames = await _download_avatar_gif_frames(avatar_url)
-            if avatar_frames:
-                gif_data = await _render_dynamic_steam_card_with_avatar_frames(
-                    template_html=template_html,
-                    avatar_frames=avatar_frames,
-                    player_name=player_name,
-                    game_name=game_name,
-                    action_text=action_text,
-                    card_class=card_class,
-                    viewport_width=viewport_width,
-                    viewport_height=viewport_height,
-                    background_url=background_url,
-                )
-                if gif_data:
-                    if config_steam.steam_dynamic_card_cache:
-                        cache_file.write_bytes(gif_data)
-                        logger.debug(f"Steam 动态卡片原时序缓存写入: {cache_key}")
-                    return gif_data
-            logger.debug("Steam 动态卡片保留原头像 GIF 时序失败，回退截图采样模式")
-            cache_file = None
-
-        html_content = render_steam_card_template(
-            template_html=template_html,
-            avatar_url=avatar_url,
-            player_name=player_name,
-            action_text=action_text,
-            game_name=game_name,
-            card_class=card_class,
-            background_url=background_url,
-        )
-        frames = []
-        async with playwright_context() as pc:
-            page = await pc.new_page()
-            await page.set_viewport_size({"width": viewport_width, "height": viewport_height})
-            await page.set_content(
-                html_content,
-                wait_until="networkidle",
-                timeout=config_steam.steam_dynamic_card_timeout_ms,
+        if config_steam.steam_dynamic_card_cache:
+            cached_data = await _run_dynamic_cpu(_read_dynamic_cache, cache_file)
+        else:
+            cached_data = None
+        if cached_data is not None:
+            logger.debug(
+                f"Steam 动态卡片缓存命中: key={cache_key} "
+                f"read={(time.perf_counter() - render_started) * 1000:.1f}ms "
+                f"bytes={len(cached_data)}"
             )
-            await page.wait_for_selector(
-                ".steam-card",
-                state="visible",
-                timeout=config_steam.steam_dynamic_card_timeout_ms,
-            )
-            await page.wait_for_timeout(200)
-            card = await page.query_selector(".steam-card")
-            if not card:
-                return None
+            return cached_data
 
-            for _ in range(frame_count):
-                frame_bytes = await card.screenshot(type="png", omit_background=True)
-                frames.append(PILImage.open(io.BytesIO(frame_bytes)).convert("RGBA"))
-                await page.wait_for_timeout(capture_interval_ms)
-
-        if not frames:
+        avatar_frames = await _download_avatar_gif_frames(avatar_url)
+        if not avatar_frames:
+            logger.debug("Steam 动态头像下载/解码失败，回退静态卡片")
             return None
-
-        output = io.BytesIO()
-        frames[0].save(
-            output,
-            format="GIF",
-            save_all=True,
-            append_images=frames[1:],
-            duration=frame_duration_ms,
-            loop=0,
-            disposal=2,
+        if not preserve_avatar_timing:
+            avatar_frames = await _run_dynamic_cpu(
+                _sample_avatar_gif_frames, avatar_frames, frame_count,
+                capture_interval_ms, frame_duration_ms,
+            )
+        gif_data = await _render_dynamic_steam_card_with_avatar_frames(
+            template_html=template_html, avatar_frames=avatar_frames,
+            player_name=player_name, game_name=game_name, action_text=action_text,
+            card_class=card_class, viewport_width=viewport_width,
+            viewport_height=viewport_height, background_url=background_url,
+            timeout_ms=config_steam.steam_dynamic_card_timeout_ms,
         )
-        gif_data = output.getvalue()
-        if config_steam.steam_dynamic_card_cache and cache_file:
-            cache_file.write_bytes(gif_data)
+        if gif_data and config_steam.steam_dynamic_card_cache:
+            await _run_dynamic_cpu(_write_dynamic_cache, cache_file, gif_data)
             logger.debug(f"Steam 动态卡片缓存写入: {cache_key}")
+        logger.debug(
+            f"Steam 动态卡片总耗时: {(time.perf_counter() - render_started) * 1000:.1f}ms "
+            f"frames={len(avatar_frames)} bytes={len(gif_data or b'')}"
+        )
         return gif_data
     except Exception as e:
         logger.error(f"渲染 Steam 动态卡片失败: {e}")
@@ -569,18 +717,17 @@ async def render_dynamic_steam_card(
 
 async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> Optional[bytes]:
     from nonebot.log import logger
-    from nonebot_plugin_htmlrender import template_to_pic
-    from .cache import get_cached_image_url
+    from .rendering import template_to_image
 
     try:
-        avatar_url = await get_cached_image_url(avatar_url)
+        avatar_url = await _prepare_avatar_data_url(avatar_url, circular=True)
         template_path = str(Path(__file__).parent / "templates")
 
         if not (Path(__file__).parent / "templates" / "steam_bind_card.html").exists():
             logger.warning("Steam绑定模板文件 steam_bind_card.html 不存在，跳过渲染")
             return None
 
-        pic_data = await template_to_pic(
+        pic_data = await template_to_image(
             template_path=template_path,
             template_name="steam_bind_card.html",
             templates={
@@ -588,11 +735,7 @@ async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> 
                 "player_name": player_name,
                 "steam_id": steam_id,
             },
-            pages={
-                "viewport": {"width": 342, "height": 330},
-                "base_url": f"file://{template_path}",
-            },
-            wait=1,
+            width=342,
         )
         return pic_data
     except Exception as e:
@@ -602,7 +745,7 @@ async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> 
 
 async def render_help_card() -> Optional[bytes]:
     from nonebot.log import logger
-    from nonebot_plugin_htmlrender import template_to_pic
+    from .rendering import template_to_image
 
     try:
         template_path = str(Path(__file__).parent / "templates")
@@ -611,15 +754,11 @@ async def render_help_card() -> Optional[bytes]:
             logger.warning("Steam帮助模板文件 steam_help_card.html 不存在，跳过渲染")
             return None
 
-        return await template_to_pic(
+        return await template_to_image(
             template_path=template_path,
             template_name="steam_help_card.html",
             templates={},
-            pages={
-                "viewport": {"width": 760, "height": 780},
-                "base_url": f"file://{template_path}",
-            },
-            wait=1,
+            width=760,
         )
     except Exception as e:
         logger.error(f"渲染 Steam 帮助卡片失败: {e}")

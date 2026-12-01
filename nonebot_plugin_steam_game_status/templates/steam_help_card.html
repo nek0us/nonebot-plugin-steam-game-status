@@ -36,9 +36,7 @@
         }
 
         .header {
-            display: flex;
-            align-items: flex-end;
-            justify-content: space-between;
+            display: block;
             margin-bottom: 18px;
             position: relative;
             z-index: 1;
@@ -56,14 +54,16 @@
         }
 
         .grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 14px;
+            width: 100%;
+            table-layout: fixed;
+            border-spacing: 10px;
             position: relative;
             z-index: 1;
         }
 
         .section {
+            width: 50%;
+            vertical-align: top;
             border: 1px solid rgba(102, 192, 244, 0.18);
             border-radius: 6px;
             padding: 14px;
@@ -78,10 +78,7 @@
         }
 
         .item {
-            display: grid;
-            grid-template-columns: 190px 1fr;
-            gap: 10px;
-            align-items: start;
+            display: block;
             padding: 6px 0;
             border-top: 1px solid rgba(255, 255, 255, 0.06);
         }
@@ -120,8 +117,8 @@
             <div class="subtitle">群内命令速查</div>
         </div>
 
-        <div class="grid">
-            <div class="section">
+        <table class="grid"><tbody><tr>
+            <td class="section">
                 <div class="section-title">常用</div>
                 <div class="item">
                     <div class="cmd">steam绑定 7656...</div>
@@ -139,9 +136,9 @@
                     <div class="cmd">商店链接</div>
                     <div class="desc">发送 Steam 商店链接可查看游戏信息</div>
                 </div>
-            </div>
+            </td>
 
-            <div class="section">
+            <td class="section">
                 <div class="section-title">播报设置</div>
                 <div class="item">
                     <div class="cmd">steam播报 开启/关闭</div>
@@ -171,9 +168,9 @@
                     <div class="cmd">steam结束背景黑白 开启/关闭</div>
                     <div class="desc">结束图片背景开启时，背景是否置灰</div>
                 </div>
-            </div>
-
-            <div class="section">
+            </td>
+        </tr><tr>
+            <td class="section">
                 <div class="section-title">屏蔽与入库</div>
                 <div class="item">
                     <div class="cmd">steam屏蔽 游戏名</div>
@@ -191,9 +188,9 @@
                     <div class="cmd">steam入库播报 开启/关闭</div>
                     <div class="desc">检查公开游戏库新增游戏，开启时先建立基准</div>
                 </div>
-            </div>
+            </td>
 
-            <div class="section">
+            <td class="section">
                 <div class="section-title">订阅与工具</div>
                 <div class="item">
                     <div class="cmd">steam喜加一</div>
@@ -211,8 +208,8 @@
                     <div class="cmd">steam墙 7656...</div>
                     <div class="desc">生成玩家游戏时长拼图</div>
                 </div>
-            </div>
-        </div>
+            </td>
+        </tr></tbody></table>
 
         <div class="footer">提示：如果机器人配置了命令前缀，请在 steam 前加上对应前缀。</div>
     </div>
