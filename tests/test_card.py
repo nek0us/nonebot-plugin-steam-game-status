@@ -367,6 +367,13 @@ class TestSteamBackgroundResolution(unittest.IsolatedAsyncioTestCase):
 
 
 class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
+    def test_avatar_templates_declare_intrinsic_dimensions(self):
+        template_dir = Path(card.__file__).parent / "templates"
+        status = (template_dir / "steam_card.html").read_text("utf8")
+        binding = (template_dir / "steam_bind_card.html").read_text("utf8")
+        self.assertRegex(status, r'class="avatar"\s+width="64"\s+height="64"')
+        self.assertRegex(binding, r'class="avatar"\s+width="120"\s+height="120"')
+
     async def _run_with_stubs(self, modules, operation):
         package = types.ModuleType("nonebot_plugin_steam_game_status")
         package.__path__ = []
@@ -424,11 +431,17 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         }
 
         async def render_both():
-            await card.render_steam_card("avatar", "player", "game", "playing")
+            await card.render_steam_card("avatar", "player", "game", "playing", "background")
             config.config_steam.steam_card_watermark = True
-            await card.render_steam_card("avatar", "player", "game", "playing")
+            await card.render_steam_card("avatar", "player", "game", "playing", "background")
 
-        await self._run_with_stubs(modules, render_both)
+        with patch.object(card, "_prepare_background_style", new=AsyncMock(return_value="")) as prepare_background:
+            await self._run_with_stubs(modules, render_both)
+        self.assertEqual(
+            [call.args[1:3] for call in prepare_background.await_args_list],
+            [(card.STEAM_CARD_VIEWPORT_WIDTH * card.STEAM_CARD_OUTPUT_SCALE,
+              card.STEAM_CARD_VIEWPORT_HEIGHT * card.STEAM_CARD_OUTPUT_SCALE)] * 2,
+        )
         self.assertNotIn("show-watermark", captured_classes[0].split())
         self.assertIn("show-watermark", captured_classes[1].split())
         template = (Path(card.__file__).parent / "templates" / "steam_card.html").read_text("utf8")
@@ -526,7 +539,12 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
                 viewport_width=260, viewport_height=72, background_url="",
                 timeout_ms=500,
             )
-        data = await self._run_with_stubs(modules, compose)
+        with patch.object(card, "_prepare_background_style", new=AsyncMock(return_value="")) as prepare_background:
+            data = await self._run_with_stubs(modules, compose)
+        prepare_background.assert_awaited_once_with(
+            "", 260 * card.STEAM_CARD_OUTPUT_SCALE,
+            72 * card.STEAM_CARD_OUTPUT_SCALE, False,
+        )
         self.assertEqual(len(calls), 1)
         self.assertNotIn("nonebot_plugin_htmlrender", sys.modules)
         gif = Image.open(io.BytesIO(data))
@@ -654,11 +672,12 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         modules = {"nonebot_plugin_steam_game_status.rendering": rendering,
                    "nonebot_plugin_steam_game_status.cache": cache}
         async def prepare():
-            return await card._prepare_avatar_data_url("avatar", circular=True)
+            return await card._prepare_avatar_data_url("avatar", circular=True, size=240)
         data_url = await self._run_with_stubs(modules, prepare)
         image = Image.open(io.BytesIO(__import__("base64").b64decode(data_url.split(",", 1)[1])))
+        self.assertEqual(image.size, (240, 240))
         self.assertEqual(image.getpixel((0, 0))[3], 0)
-        self.assertGreater(image.getpixel((32, 32))[3], 0)
+        self.assertGreater(image.getpixel((120, 120))[3], 0)
 
     async def test_cancelled_dynamic_cpu_job_keeps_slot_until_thread_finishes(self):
         import threading

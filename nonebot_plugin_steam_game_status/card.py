@@ -17,6 +17,7 @@ STEAM_CARD_ANIMATION_FRAME_COUNT = 12
 STEAM_CARD_ANIMATION_FRAME_DURATION_MS = 120
 STEAM_CARD_ANIMATION_CAPTURE_INTERVAL_MS = 80
 STEAM_CARD_ANIMATION_CAPTURE_DURATION_MS = 4000
+STEAM_CARD_OUTPUT_SCALE = 2
 STEAM_CARD_VIEWPORT_WIDTH = 356
 STEAM_CARD_VIEWPORT_HEIGHT = 88
 STEAM_CARD_COMPACT_VIEWPORT_WIDTH = 260
@@ -276,7 +277,10 @@ async def render_steam_card(
         if avatar_grayscale:
             card_class = _append_card_class(card_class, "grayscale-avatar")
         background_style = await _prepare_background_style(
-            background_url, viewport_width, viewport_height, background_grayscale
+            background_url,
+            viewport_width * STEAM_CARD_OUTPUT_SCALE,
+            viewport_height * STEAM_CARD_OUTPUT_SCALE,
+            background_grayscale,
         )
         pic_data = await template_to_image(
             template_path=template_path,
@@ -309,7 +313,8 @@ def _placeholder_avatar_data_url(grayscale: bool = False) -> str:
 
 
 async def _prepare_avatar_data_url(
-    avatar_url: str, *, grayscale: bool = False, circular: bool = False
+    avatar_url: str, *, grayscale: bool = False, circular: bool = False,
+    size: int = 64,
 ) -> str:
     from .cache import get_cached_image_url
     from .rendering import fetch_image_bytes
@@ -322,21 +327,21 @@ async def _prepare_avatar_data_url(
             if grayscale:
                 image = ImageOps.grayscale(image).convert("RGBA")
             if circular:
-                image = _apply_circular_avatar_mask(image)
+                image = _apply_circular_avatar_mask(image, size=size)
             return _image_to_png_data_url(image)
     except Exception:
         pass
     image = PILImage.open(io.BytesIO(base64.b64decode(_placeholder_avatar_data_url(grayscale).split(",", 1)[1]))).convert("RGBA")
     if circular:
-        image = _apply_circular_avatar_mask(image)
+        image = _apply_circular_avatar_mask(image, size=size)
     return _image_to_png_data_url(image)
 
 
-def _apply_circular_avatar_mask(image: PILImage.Image) -> PILImage.Image:
+def _apply_circular_avatar_mask(image: PILImage.Image, *, size: int = 64) -> PILImage.Image:
     from PIL import Image as PILImage, ImageDraw, ImageOps
-    image = ImageOps.fit(image.convert("RGBA"), (64, 64))
+    image = ImageOps.fit(image.convert("RGBA"), (size, size))
     circle = PILImage.new("L", image.size, 0)
-    ImageDraw.Draw(circle).ellipse((0, 0, 63, 63), fill=255)
+    ImageDraw.Draw(circle).ellipse((0, 0, size - 1, size - 1), fill=255)
     alpha = image.getchannel("A")
     image.putalpha(PILImage.frombytes("L", image.size, bytes(
         round(a * b / 255) for a, b in zip(alpha.tobytes(), circle.tobytes())
@@ -494,7 +499,7 @@ def _compose_dynamic_gif(
 ) -> bytes:
     from PIL import Image as PILImage, ImageOps, ImageDraw, ImageChops
     base = PILImage.open(io.BytesIO(base_bytes)).convert("RGBA")
-    scale = 2
+    scale = STEAM_CARD_OUTPUT_SCALE
     x, y, width, height = 10 * scale, 10 * scale, 52 * scale, 52 * scale
     rounded_mask = PILImage.new("L", (width, height), 0)
     ImageDraw.Draw(rounded_mask).rounded_rectangle(
@@ -577,7 +582,10 @@ async def _render_dynamic_steam_card_with_avatar_frames(
     if background_url:
         background_url = await get_cached_image_url(background_url, grayscale=grayscale_background)
     background_style = await _prepare_background_style(
-        background_url, viewport_width, viewport_height, grayscale_background
+        background_url,
+        viewport_width * STEAM_CARD_OUTPUT_SCALE,
+        viewport_height * STEAM_CARD_OUTPUT_SCALE,
+        grayscale_background,
     )
     base_started = time.perf_counter()
     base_bytes = await template_to_image(
@@ -626,7 +634,7 @@ async def render_dynamic_steam_card(
             return None
 
         template_html = template_file.read_text("utf8")
-        template_digest = "htmlkit-pillow-v1:" + hashlib.sha256(template_html.encode("utf8")).hexdigest()
+        template_digest = "htmlkit-native-2x-v2:" + hashlib.sha256(template_html.encode("utf8")).hexdigest()
         card_class, viewport_width, viewport_height = get_steam_card_layout(game_name, dynamic=True)
         if config_steam.steam_card_watermark:
             card_class = _append_card_class(card_class, "show-watermark")
@@ -720,7 +728,9 @@ async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> 
     from .rendering import template_to_image
 
     try:
-        avatar_url = await _prepare_avatar_data_url(avatar_url, circular=True)
+        avatar_url = await _prepare_avatar_data_url(
+            avatar_url, circular=True, size=120 * STEAM_CARD_OUTPUT_SCALE
+        )
         template_path = str(Path(__file__).parent / "templates")
 
         if not (Path(__file__).parent / "templates" / "steam_bind_card.html").exists():

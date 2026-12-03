@@ -4,10 +4,12 @@ import asyncio
 import base64
 import concurrent.futures
 import io
+import re
 import threading
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal, Mapping, Optional
-from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.parse import unquote_to_bytes, urljoin, urlsplit
 from urllib.request import url2pathname
 
 from jinja2 import Environment, FileSystemLoader
@@ -19,13 +21,15 @@ _render_state_lock = threading.Lock()
 _render_loop: Optional[asyncio.AbstractEventLoop] = None
 _render_thread: Optional[threading.Thread] = None
 _render_semaphore: Optional[asyncio.Semaphore] = None
+_image_prefetch_semaphore: Optional[asyncio.Semaphore] = None
 _render_stopping = False
 _shutdown_complete: Optional[concurrent.futures.Future] = None
 
 
 async def _initialize_render_loop() -> None:
-    global _render_semaphore
+    global _render_semaphore, _image_prefetch_semaphore
     _render_semaphore = asyncio.Semaphore(2)
+    _image_prefetch_semaphore = asyncio.Semaphore(6)
 
 
 def _render_loop_thread(ready: threading.Event, startup: dict[str, BaseException]) -> None:
@@ -102,7 +106,8 @@ def _finish_render_shutdown(
     thread: threading.Thread,
     complete: concurrent.futures.Future,
 ) -> None:
-    global _render_loop, _render_thread, _render_semaphore, _render_stopping, _shutdown_complete
+    global _render_loop, _render_thread, _render_semaphore, _image_prefetch_semaphore
+    global _render_stopping, _shutdown_complete
     error: Optional[BaseException] = None
     try:
         cleanup.result()
@@ -117,6 +122,7 @@ def _finish_render_shutdown(
         _render_loop = None
         _render_thread = None
         _render_semaphore = None
+        _image_prefetch_semaphore = None
         _render_stopping = False
         _shutdown_complete = None
     if error is None:
@@ -127,7 +133,8 @@ def _finish_render_shutdown(
 
 def _begin_render_shutdown() -> Optional[concurrent.futures.Future]:
     """Acquire lifecycle state off the owner loop and start shared cleanup."""
-    global _render_loop, _render_thread, _render_semaphore, _render_stopping, _shutdown_complete
+    global _render_loop, _render_thread, _render_semaphore, _image_prefetch_semaphore
+    global _render_stopping, _shutdown_complete
     with _render_state_lock:
         if _render_stopping and _shutdown_complete is not None:
             complete = _shutdown_complete
@@ -138,6 +145,7 @@ def _begin_render_shutdown() -> Optional[concurrent.futures.Future]:
             _render_loop = None
             _render_thread = None
             _render_semaphore = None
+            _image_prefetch_semaphore = None
             return None
         if complete is None:
             assert loop is not None and thread is not None
@@ -265,23 +273,258 @@ async def _fetch_css_text(url: str) -> Optional[str]:
         return None
 
 
-def _scale_image(image_bytes: bytes, factor: float, image_format: ImageFormat, quality: int) -> bytes:
-    if factor == 1:
-        return image_bytes
-    from PIL import Image
+_CSS_DIMENSION_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])([+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?))px\b",
+    re.IGNORECASE,
+)
 
-    with Image.open(io.BytesIO(image_bytes)) as source:
-        source.load()
-        size = (max(1, round(source.width * factor)), max(1, round(source.height * factor)))
-        scaled = source.resize(size, Image.Resampling.LANCZOS)
-        output = io.BytesIO()
-        if image_format == "jpeg":
-            if scaled.mode not in ("RGB", "L"):
-                scaled = scaled.convert("RGB")
-            scaled.save(output, format="JPEG", quality=quality)
+
+def _skip_css_comment_or_string(text: str, index: int) -> Optional[int]:
+    """Return the index after a CSS comment/string beginning at index."""
+    if text.startswith("/*", index):
+        end = text.find("*/", index + 2)
+        return len(text) if end < 0 else end + 2
+    if index < len(text) and text[index] in "\"'":
+        quote = text[index]
+        index += 1
+        while index < len(text):
+            if text[index] == "\\":
+                index += 2
+            elif text[index] == quote:
+                return index + 1
+            else:
+                index += 1
+        return len(text)
+    return None
+
+
+def _skip_css_url(text: str, index: int) -> Optional[int]:
+    if text[index:index + 4].lower() != "url(":
+        return None
+    depth = 1
+    cursor = index + 4
+    while cursor < len(text) and depth:
+        skipped = _skip_css_comment_or_string(text, cursor)
+        if skipped is not None:
+            cursor = skipped
+            continue
+        if text[cursor] == "\\":
+            cursor += 2
+            continue
+        if text[cursor] == "(":
+            depth += 1
+        elif text[cursor] == ")":
+            depth -= 1
+        cursor += 1
+    return cursor
+
+
+def _scale_css_value(value: str) -> str:
+    """Convert CSS pixel dimensions to equivalent 0.75pt dimensions."""
+    parts: list[str] = []
+    cursor = 0
+    while cursor < len(value):
+        skipped = _skip_css_comment_or_string(value, cursor)
+        if skipped is None:
+            skipped = _skip_css_url(value, cursor)
+        if skipped is not None:
+            parts.append(value[cursor:skipped])
+            cursor = skipped
+            continue
+        match = _CSS_DIMENSION_RE.match(value, cursor)
+        if match:
+            try:
+                converted = Decimal(match.group(1)) * Decimal("0.75")
+                rendered = format(converted, "f")
+                if "." in rendered:
+                    rendered = rendered.rstrip("0").rstrip(".")
+                if rendered in {"", "-"}:
+                    rendered += "0"
+                parts.append(f"{rendered}pt")
+            except InvalidOperation:
+                parts.append(match.group(0))
+            cursor = match.end()
+            continue
+        parts.append(value[cursor])
+        cursor += 1
+    return "".join(parts)
+
+
+def _find_css_delimiter(text: str, start: int, delimiters: str) -> Optional[int]:
+    cursor = start
+    paren_depth = 0
+    bracket_depth = 0
+    while cursor < len(text):
+        skipped = _skip_css_comment_or_string(text, cursor)
+        if skipped is None:
+            skipped = _skip_css_url(text, cursor)
+        if skipped is not None:
+            cursor = skipped
+            continue
+        char = text[cursor]
+        if char == "(":
+            paren_depth += 1
+        elif char == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif char == "[":
+            bracket_depth += 1
+        elif char == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif char in delimiters and paren_depth == 0 and bracket_depth == 0:
+            return cursor
+        cursor += 1
+    return None
+
+
+def _scale_css_declarations(declarations: str) -> str:
+    output: list[str] = []
+    start = 0
+    while start < len(declarations):
+        end = _find_css_delimiter(declarations, start, ";}")
+        if end is None:
+            end = len(declarations)
+            delimiter = ""
         else:
-            scaled.save(output, format="PNG")
-        return output.getvalue()
+            delimiter = declarations[end]
+        declaration = declarations[start:end]
+        colon = _find_css_delimiter(declaration, 0, ":")
+        if colon is not None:
+            declaration = declaration[:colon + 1] + _scale_css_value(declaration[colon + 1:])
+        output.append(declaration + delimiter)
+        start = end + 1
+        if delimiter == "}":
+            # This is an unusual nested rule; leave its remainder to the
+            # stylesheet parser rather than interpreting selectors as values.
+            output.append(declarations[start:])
+            break
+    return "".join(output)
+
+
+def _find_css_open_brace(text: str, start: int) -> Optional[int]:
+    cursor = start
+    while cursor < len(text):
+        skipped = _skip_css_comment_or_string(text, cursor)
+        if skipped is None:
+            skipped = _skip_css_url(text, cursor)
+        if skipped is not None:
+            cursor = skipped
+            continue
+        if text[cursor] == "{":
+            return cursor
+        cursor += 1
+    return None
+
+
+def _find_css_close_brace(text: str, start: int) -> Optional[int]:
+    depth = 1
+    cursor = start
+    while cursor < len(text):
+        skipped = _skip_css_comment_or_string(text, cursor)
+        if skipped is None:
+            skipped = _skip_css_url(text, cursor)
+        if skipped is not None:
+            cursor = skipped
+            continue
+        if text[cursor] == "{":
+            depth += 1
+        elif text[cursor] == "}":
+            depth -= 1
+            if depth == 0:
+                return cursor
+        cursor += 1
+    return None
+
+
+def _scale_stylesheet(css: str) -> str:
+    output: list[str] = []
+    cursor = 0
+    while cursor < len(css):
+        open_brace = _find_css_open_brace(css, cursor)
+        if open_brace is None:
+            output.append(css[cursor:])
+            break
+        close_brace = _find_css_close_brace(css, open_brace + 1)
+        if close_brace is None:
+            output.append(css[cursor:])
+            break
+        prelude = css[cursor:open_brace]
+        if prelude.lstrip().startswith("@"):
+            prelude = _scale_css_value(prelude)
+        body = css[open_brace + 1:close_brace]
+        has_nested_block = _find_css_open_brace(body, 0) is not None
+        transformed_body = _scale_stylesheet(body) if has_nested_block else _scale_css_declarations(body)
+        output.extend((prelude, "{", transformed_body, "}"))
+        cursor = close_brace + 1
+    return "".join(output)
+
+
+def _scale_numeric_attribute(value: object, factor: float) -> object:
+    if not isinstance(value, (str, int, float)):
+        return value
+    raw = str(value)
+    try:
+        scaled = Decimal(raw) * Decimal(str(factor))
+    except InvalidOperation:
+        return value
+    if not scaled.is_finite():
+        return value
+    rendered = format(scaled, "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def _scale_html_markup(html: str, factor: float, base_url: str) -> tuple[str, list[str]]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for style_tag in soup.find_all("style"):
+        if style_tag.string is not None:
+            style_tag.string.replace_with(_scale_stylesheet(str(style_tag.string)))
+        else:
+            for child in style_tag.find_all(string=True):
+                child.replace_with(_scale_stylesheet(str(child)))
+    for tag in soup.find_all(True):
+        if tag.has_attr("style"):
+            tag["style"] = _scale_css_declarations(str(tag["style"]))
+        for attr in ("width", "height"):
+            if tag.has_attr(attr):
+                tag[attr] = _scale_numeric_attribute(tag[attr], factor)
+    image_urls = []
+    for image in soup.find_all("img"):
+        if "width" not in image.attrs and "height" not in image.attrs:
+            src = image.get("src")
+            if isinstance(src, str) and src:
+                image_urls.append(urljoin(base_url, src))
+    return str(soup), list(dict.fromkeys(image_urls))
+
+
+def _scale_intrinsic_image_bytes(image_bytes: bytes, factor: float) -> bytes:
+    """Scale only an intrinsic-size image resource for the high-DPI renderer."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image.load()
+            if image.width <= 0 or image.height <= 0:
+                return image_bytes
+            target_size = (max(1, round(image.width * factor)), max(1, round(image.height * factor)))
+            if target_size == image.size:
+                return image_bytes
+            scaled = image.resize(target_size, Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            if scaled.mode == "P":
+                # Preserve palette transparency when the source is indexed PNG/GIF.
+                scaled.save(output, format="PNG", transparency=image.info.get("transparency"))
+            elif scaled.mode in {"1", "L", "LA", "RGB", "RGBA", "I", "I;16", "F"}:
+                if scaled.mode in {"I", "I;16", "F"}:
+                    scaled = scaled.convert("RGBA")
+                scaled.save(output, format="PNG")
+            else:
+                scaled.convert("RGBA").save(output, format="PNG")
+            return output.getvalue()
+    except Exception:
+        return image_bytes
 
 
 async def html_to_image(
@@ -308,22 +551,62 @@ async def html_to_image(
 
     async def render() -> bytes:
         async with render_semaphore:
+            rendered_html = html
+            prefetched_images: dict[str, Optional[bytes]] = {}
+            if device_scale_factor != 1:
+                rendered_html, image_urls = await asyncio.to_thread(
+                    _scale_html_markup, html, device_scale_factor, base_url
+                )
+                prefetch_semaphore = _image_prefetch_semaphore
+                assert prefetch_semaphore is not None
+
+                async def prefetch_image(url: str) -> None:
+                    async with prefetch_semaphore:
+                        try:
+                            image_bytes = await bridge_image_fetch(url)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            prefetched_images[url] = None
+                            return
+                        if not isinstance(image_bytes, bytes):
+                            prefetched_images[url] = None
+                            return
+                        prefetched_images[url] = await asyncio.to_thread(
+                            _scale_intrinsic_image_bytes, image_bytes, device_scale_factor
+                        )
+
+                if image_urls:
+                    await asyncio.gather(*(prefetch_image(url) for url in image_urls))
+
+            async def htmlkit_image_fetch(url: str) -> Optional[bytes]:
+                if url in prefetched_images:
+                    return prefetched_images[url]
+                return await bridge_image_fetch(url)
+
+            async def htmlkit_css_fetch(url: str) -> Optional[str]:
+                stylesheet = await bridge_css_fetch(url)
+                if stylesheet is None or device_scale_factor == 1:
+                    return stylesheet
+                return await asyncio.to_thread(_scale_stylesheet, stylesheet)
+
             result = await html_to_pic(
-                html=html,
+                html=rendered_html,
                 base_url=base_url,
-                dpi=96,
-                max_width=width,
+                dpi=96 * device_scale_factor,
+                max_width=width * device_scale_factor,
+                device_height=600 * device_scale_factor,
+                default_font_size=12,
                 allow_refit=False,
                 image_format=image_format,
                 jpeg_quality=quality,
-                img_fetch_fn=bridge_image_fetch,
-                css_fetch_fn=bridge_css_fetch,
+                native_data_scheme=False,
+                img_fetch_fn=htmlkit_image_fetch,
+                css_fetch_fn=htmlkit_css_fetch,
             )
             if not isinstance(result, bytes):
                 raise TypeError("HTMLKit renderer must return image bytes")
-            return await asyncio.to_thread(
-                _scale_image, result, device_scale_factor, image_format, quality
-            )
+            return result
 
     future = asyncio.run_coroutine_threadsafe(render(), render_loop)
     try:
