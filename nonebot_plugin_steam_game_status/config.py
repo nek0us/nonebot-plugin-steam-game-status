@@ -41,10 +41,10 @@ class Config(BaseModel):
     steam_dynamic_avatar_card: bool = False
     steam_dynamic_card_cache: bool = True
     steam_dynamic_card_preserve_avatar_gif_timing: bool = True
-    steam_dynamic_card_max_avatar_frames: int = 120
+    steam_dynamic_card_max_avatar_frames: int = 256
     steam_dynamic_card_frame_count: int = 50
-    steam_dynamic_card_frame_duration_ms: int = 80
-    steam_dynamic_card_capture_interval_ms: int = 80
+    steam_dynamic_card_frame_duration_ms: int = 30
+    steam_dynamic_card_capture_interval_ms: int = 30
     steam_dynamic_card_capture_duration_ms: int = 4000
     steam_dynamic_card_timeout_ms: int = 15000
     steam_dynamic_avatar_cache_ttl_minutes: int = 60
