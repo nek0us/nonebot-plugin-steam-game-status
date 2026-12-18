@@ -447,6 +447,77 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         template = (Path(card.__file__).parent / "templates" / "steam_card.html").read_text("utf8")
         self.assertIn(".bg-watermark {\n            display: none;", template)
 
+    async def test_static_renderer_uses_snapshotted_resolution_scale(self):
+        config = types.ModuleType("nonebot_plugin_steam_game_status.config")
+        config.config_steam = types.SimpleNamespace(
+            steam_card_watermark=False, steam_card_high_resolution=True
+        )
+        cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
+        async def get_cached_image_url(url, **kwargs): return url
+        cache.get_cached_image_url = get_cached_image_url
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        calls = []
+        async def template_to_image(**kwargs):
+            calls.append(kwargs)
+            return b"png"
+        async def fetch_image_bytes(url):
+            return None
+        rendering.template_to_image = template_to_image
+        rendering.fetch_image_bytes = fetch_image_bytes
+        logger = self._logger_module()
+        errors = []
+        logger.logger.error = errors.append
+        modules = {
+            "nonebot": types.ModuleType("nonebot"),
+            "nonebot.log": logger,
+            "nonebot_plugin_steam_game_status.config": config,
+            "nonebot_plugin_steam_game_status.cache": cache,
+            "nonebot_plugin_steam_game_status.rendering": rendering,
+        }
+        with patch.object(card, "_prepare_background_style", new=AsyncMock(return_value="")) as prepare:
+            await self._run_with_stubs(
+                modules,
+                lambda: card.render_steam_card("avatar", "player", "game", "playing", "bg"),
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(calls[0]["device_scale_factor"], 4)
+        prepare.assert_awaited_once_with(
+            "bg", card.STEAM_CARD_VIEWPORT_WIDTH * 4,
+            card.STEAM_CARD_VIEWPORT_HEIGHT * 4, False,
+        )
+
+    async def test_binding_and_help_renderers_follow_resolution_setting(self):
+        config = types.ModuleType("nonebot_plugin_steam_game_status.config")
+        settings = types.SimpleNamespace(steam_card_high_resolution=False)
+        config.config_steam = settings
+        rendering = types.ModuleType("nonebot_plugin_steam_game_status.rendering")
+        calls = []
+        async def template_to_image(**kwargs):
+            calls.append(kwargs)
+            return b"png"
+        rendering.template_to_image = template_to_image
+        modules = {
+            "nonebot": types.ModuleType("nonebot"),
+            "nonebot.log": self._logger_module(),
+            "nonebot_plugin_steam_game_status.config": config,
+            "nonebot_plugin_steam_game_status.rendering": rendering,
+        }
+        avatar_sizes = []
+        async def prepare_avatar(*args, **kwargs):
+            avatar_sizes.append(kwargs["size"])
+            return "data:image/png;base64,avatar"
+        with patch.object(card, "_prepare_avatar_data_url", new=prepare_avatar):
+            async def render_both_modes():
+                await card.render_bind_card("avatar", "player", "steam-id")
+                await card.render_help_card()
+                settings.steam_card_high_resolution = True
+                await card.render_bind_card("avatar", "player", "steam-id")
+                await card.render_help_card()
+            await self._run_with_stubs(modules, render_both_modes)
+        self.assertEqual([call["device_scale_factor"] for call in calls], [2, 2, 4, 4])
+        self.assertEqual([call["width"] for call in calls], [342, 760, 342, 760])
+        self.assertEqual(avatar_sizes, [120 * 2, 120 * 4])
+
     async def test_dynamic_cache_separates_watermark_setting(self):
         cache_paths = []
 
@@ -471,6 +542,7 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         config = types.ModuleType("nonebot_plugin_steam_game_status.config")
         settings = types.SimpleNamespace(
             steam_card_watermark=False,
+            steam_card_high_resolution=False,
             steam_dynamic_avatar_card=True,
             steam_dynamic_card_capture_duration_ms=100,
             steam_dynamic_card_frame_count=2,
@@ -502,12 +574,27 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
             await card.render_dynamic_steam_card(
                 "https://example.com/avatar.gif", "player", "game", "playing"
             )
+            settings.steam_card_watermark = False
+            settings.steam_card_high_resolution = True
+            await card.render_dynamic_steam_card(
+                "https://example.com/avatar.gif", "player", "game", "playing"
+            )
 
-        results = await self._run_with_stubs(modules, render_both)
+        old_build_key = card.build_steam_card_cache_key
+        digests = []
+        def capture_key(**kwargs):
+            digests.append(kwargs["template_digest"])
+            return old_build_key(**kwargs)
+        with patch.object(card, "build_steam_card_cache_key", side_effect=capture_key):
+            results = await self._run_with_stubs(modules, render_both)
         self.assertIsNone(results)
-        self.assertEqual(len(cache_paths), 2)
+        self.assertEqual(len(cache_paths), 3)
         self.assertNotEqual(cache_paths[0], cache_paths[1])
-        self.assertEqual([path.endswith(".gif") for path in cache_paths], [True, True])
+        self.assertNotEqual(cache_paths[0], cache_paths[2])
+        self.assertEqual([path.endswith(".gif") for path in cache_paths], [True, True, True])
+        self.assertTrue(digests[0].startswith("htmlkit-native-2x-v2:"))
+        self.assertTrue(digests[1].startswith("htmlkit-native-2x-v2:"))
+        self.assertTrue(digests[2].startswith("htmlkit-native-4x-v2:"))
 
     async def test_dynamic_composition_preserves_timing_and_grayscale_without_browser(self):
         from PIL import Image
@@ -517,7 +604,8 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         async def template_to_image(**kwargs):
             calls.append(kwargs)
             output = io.BytesIO()
-            Image.new("RGBA", (520, 144), "#202020").save(output, "PNG")
+            scale = kwargs.get("device_scale_factor", card.STEAM_CARD_OUTPUT_SCALE)
+            Image.new("RGBA", (260 * scale, 72 * scale), "#202020").save(output, "PNG")
             return output.getvalue()
         rendering.template_to_image = template_to_image
         cache = types.ModuleType("nonebot_plugin_steam_game_status.cache")
@@ -555,6 +643,23 @@ class TestCardWatermark(unittest.IsolatedAsyncioTestCase):
         r, g, b = gif.convert("RGB").getpixel((50, 50))
         self.assertEqual(r, g)
         self.assertEqual(g, b)
+
+        async def compose_high_resolution():
+            return await card._render_dynamic_steam_card_with_avatar_frames(
+                template_html="unused", avatar_frames=frames, player_name="p", game_name="g",
+                action_text="a", card_class="compact", viewport_width=260,
+                viewport_height=72, background_url="", timeout_ms=500, output_scale=4,
+            )
+        data_4x = await self._run_with_stubs(modules, compose_high_resolution)
+        gif_4x = Image.open(io.BytesIO(data_4x))
+        self.assertEqual(gif_4x.size, (1040, 288))
+        self.assertEqual(gif_4x.n_frames, gif.n_frames)
+        self.assertEqual(
+            [gif_4x.seek(i) or gif_4x.info["duration"] for i in range(gif_4x.n_frames)],
+            [80, 140],
+        )
+        gif_4x.seek(0)
+        self.assertEqual(gif_4x.convert("RGB").getpixel((50, 50)), (255, 0, 0))
 
     async def test_dynamic_transparent_frame_does_not_retain_first_avatar(self):
         from PIL import Image

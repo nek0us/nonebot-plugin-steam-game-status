@@ -127,6 +127,7 @@ _✨ 在群内播报 Steam 游戏状态的 Nonebot 插件 ✨_
 | 配置项 | 必填 | 默认值 | 类型 | 说明 |
 |:-----:|:----:|:----:|:----:|:----:|
 | steam_card_watermark | 否 | false | bool | 是否显示状态卡片上的 Steam 装饰文字水印，适用于静态和动态卡片 |
+| steam_card_high_resolution | 否 | false | bool | 开启状态卡、动态 GIF、绑定卡和帮助卡的原生 4× 输出；关闭时使用当前原生 2×。不影响商店介绍或 Steam 墙 |
 | steam_dynamic_avatar_card | 否 | false | bool | 尝试使用 Steam 动态头像资源生成动态 GIF 卡片。默认关闭 |
 | steam_dynamic_card_cache | 否 | true | bool | 动态 GIF 卡片缓存开关 |
 | steam_dynamic_card_preserve_avatar_gif_timing | 否 | true | bool | 生成动态卡片时尽量保留原头像 GIF 的帧数和播放速度 |
@@ -197,6 +198,17 @@ steam_dynamic_card_max_avatar_frames=120
 steam_dynamic_card_cache=true
 steam_dynamic_card_timeout_ms=15000
 ```
+
+卡片高清输出配置示例
+```.env
+# .env.xxx
+# 开启原生 4× 状态/绑定/帮助卡片输出（GIF 帧时序不变）
+steam_card_high_resolution=true
+# false（默认）保留当前原生 2× 输出
+# steam_card_high_resolution=false
+```
+
+4× 输出的像素数约为 2× 的 4 倍，会增加渲染 CPU、内存占用和图片/GIF 文件大小；更改后需重启 Bot。缓存会自动隔离，不需要手动删除旧缓存。该设置仅影响状态卡（静态与 GIF）、绑定卡和帮助卡，不影响商店介绍或 Steam 墙。
 
 如果希望尽量完整复刻原头像，可以取消帧数限制，但生成会更慢、GIF 文件可能更大：
 ```.env

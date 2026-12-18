@@ -18,6 +18,7 @@ STEAM_CARD_ANIMATION_FRAME_DURATION_MS = 120
 STEAM_CARD_ANIMATION_CAPTURE_INTERVAL_MS = 80
 STEAM_CARD_ANIMATION_CAPTURE_DURATION_MS = 4000
 STEAM_CARD_OUTPUT_SCALE = 2
+STEAM_CARD_HIGH_RESOLUTION_SCALE = 4
 STEAM_CARD_VIEWPORT_WIDTH = 356
 STEAM_CARD_VIEWPORT_HEIGHT = 88
 STEAM_CARD_COMPACT_VIEWPORT_WIDTH = 260
@@ -66,6 +67,15 @@ def get_steam_card_layout(game_name: str, *, dynamic: bool = False) -> tuple[str
     if len(game_name) > STEAM_CARD_LONG_GAME_NAME_LENGTH:
         return "wide", STEAM_CARD_WIDE_VIEWPORT_WIDTH, STEAM_CARD_WIDE_VIEWPORT_HEIGHT
     return "", STEAM_CARD_VIEWPORT_WIDTH, STEAM_CARD_VIEWPORT_HEIGHT
+
+
+def get_steam_card_output_scale() -> int:
+    """Return the per-render output scale, retaining compatibility with older configs."""
+    from .config import config_steam
+
+    if getattr(config_steam, "steam_card_high_resolution", False):
+        return STEAM_CARD_HIGH_RESOLUTION_SCALE
+    return STEAM_CARD_OUTPUT_SCALE
 
 
 def is_animated_image_url(url: str) -> bool:
@@ -253,6 +263,7 @@ async def render_steam_card(
     from .config import config_steam
 
     try:
+        output_scale = get_steam_card_output_scale()
         avatar_url = await _prepare_avatar_data_url(avatar_url, grayscale=avatar_grayscale)
         from .cache import get_cached_image_url
         if background_url:
@@ -278,8 +289,8 @@ async def render_steam_card(
             card_class = _append_card_class(card_class, "grayscale-avatar")
         background_style = await _prepare_background_style(
             background_url,
-            viewport_width * STEAM_CARD_OUTPUT_SCALE,
-            viewport_height * STEAM_CARD_OUTPUT_SCALE,
+            viewport_width * output_scale,
+            viewport_height * output_scale,
             background_grayscale,
         )
         pic_data = await template_to_image(
@@ -294,6 +305,7 @@ async def render_steam_card(
                 "background_style": background_style,
             },
             width=viewport_width,
+            device_scale_factor=output_scale,
         )
         return pic_data
     except Exception as e:
@@ -496,10 +508,11 @@ def _compose_dynamic_gif(
     base_bytes: bytes,
     avatar_frames: list[tuple[PILImage.Image, int]],
     card_class: str,
+    output_scale: int = STEAM_CARD_OUTPUT_SCALE,
 ) -> bytes:
     from PIL import Image as PILImage, ImageOps, ImageDraw, ImageChops
     base = PILImage.open(io.BytesIO(base_bytes)).convert("RGBA")
-    scale = STEAM_CARD_OUTPUT_SCALE
+    scale = output_scale
     x, y, width, height = 10 * scale, 10 * scale, 52 * scale, 52 * scale
     rounded_mask = PILImage.new("L", (width, height), 0)
     ImageDraw.Draw(rounded_mask).rounded_rectangle(
@@ -569,6 +582,7 @@ async def _render_dynamic_steam_card_with_avatar_frames(
     viewport_height: int,
     background_url: str,
     timeout_ms: int,
+    output_scale: int = STEAM_CARD_OUTPUT_SCALE,
 ) -> Optional[bytes]:
     from PIL import Image as PILImage
     from .rendering import template_to_image
@@ -583,8 +597,8 @@ async def _render_dynamic_steam_card_with_avatar_frames(
         background_url = await get_cached_image_url(background_url, grayscale=grayscale_background)
     background_style = await _prepare_background_style(
         background_url,
-        viewport_width * STEAM_CARD_OUTPUT_SCALE,
-        viewport_height * STEAM_CARD_OUTPUT_SCALE,
+        viewport_width * output_scale,
+        viewport_height * output_scale,
         grayscale_background,
     )
     base_started = time.perf_counter()
@@ -593,11 +607,13 @@ async def _render_dynamic_steam_card_with_avatar_frames(
         templates={"card_class": card_class, "avatar_url": avatar_url,
                    "player_name": player_name, "action_text": action_text,
                    "game_name": game_name, "background_style": background_style},
-        width=viewport_width, timeout_ms=timeout_ms,
+        width=viewport_width, device_scale_factor=output_scale, timeout_ms=timeout_ms,
     )
     base_ms = (time.perf_counter() - base_started) * 1000
     compose_started = time.perf_counter()
-    gif_data = await _run_dynamic_cpu(_compose_dynamic_gif, base_bytes, avatar_frames, card_class)
+    gif_data = await _run_dynamic_cpu(
+        _compose_dynamic_gif, base_bytes, avatar_frames, card_class, output_scale
+    )
     compose_ms = (time.perf_counter() - compose_started) * 1000
     logger.debug(
         f"Steam 动态卡片渲染分段: base={base_ms:.1f}ms "
@@ -627,6 +643,7 @@ async def render_dynamic_steam_card(
         return None
 
     try:
+        output_scale = get_steam_card_output_scale()
         template_path = Path(__file__).parent / "templates"
         template_file = template_path / "steam_card.html"
         if not template_file.exists():
@@ -634,7 +651,7 @@ async def render_dynamic_steam_card(
             return None
 
         template_html = template_file.read_text("utf8")
-        template_digest = "htmlkit-native-2x-v2:" + hashlib.sha256(template_html.encode("utf8")).hexdigest()
+        template_digest = f"htmlkit-native-{output_scale}x-v2:" + hashlib.sha256(template_html.encode("utf8")).hexdigest()
         card_class, viewport_width, viewport_height = get_steam_card_layout(game_name, dynamic=True)
         if config_steam.steam_card_watermark:
             card_class = _append_card_class(card_class, "show-watermark")
@@ -709,6 +726,7 @@ async def render_dynamic_steam_card(
             card_class=card_class, viewport_width=viewport_width,
             viewport_height=viewport_height, background_url=background_url,
             timeout_ms=config_steam.steam_dynamic_card_timeout_ms,
+            output_scale=output_scale,
         )
         if gif_data and config_steam.steam_dynamic_card_cache:
             await _run_dynamic_cpu(_write_dynamic_cache, cache_file, gif_data)
@@ -726,10 +744,11 @@ async def render_dynamic_steam_card(
 async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> Optional[bytes]:
     from nonebot.log import logger
     from .rendering import template_to_image
+    output_scale = get_steam_card_output_scale()
 
     try:
         avatar_url = await _prepare_avatar_data_url(
-            avatar_url, circular=True, size=120 * STEAM_CARD_OUTPUT_SCALE
+            avatar_url, circular=True, size=120 * output_scale
         )
         template_path = str(Path(__file__).parent / "templates")
 
@@ -746,6 +765,7 @@ async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> 
                 "steam_id": steam_id,
             },
             width=342,
+            device_scale_factor=output_scale,
         )
         return pic_data
     except Exception as e:
@@ -756,6 +776,7 @@ async def render_bind_card(avatar_url: str, player_name: str, steam_id: str) -> 
 async def render_help_card() -> Optional[bytes]:
     from nonebot.log import logger
     from .rendering import template_to_image
+    output_scale = get_steam_card_output_scale()
 
     try:
         template_path = str(Path(__file__).parent / "templates")
@@ -769,6 +790,7 @@ async def render_help_card() -> Optional[bytes]:
             template_name="steam_help_card.html",
             templates={},
             width=760,
+            device_scale_factor=output_scale,
         )
     except Exception as e:
         logger.error(f"渲染 Steam 帮助卡片失败: {e}")
