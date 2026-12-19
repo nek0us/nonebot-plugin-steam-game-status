@@ -1,4 +1,4 @@
-"""Pure parsing helpers for Steam Replay command targets."""
+"""Resolve player identifiers for Steam Replay and the playtime wall."""
 
 from __future__ import annotations
 
@@ -23,6 +23,10 @@ REPLAY_LINK_PATTERN = (
     r")(?:\?[^\s#]*)?\s*\Z)"
 )
 _REPLAY_LINK_RE = re.compile(REPLAY_LINK_PATTERN)
+PROFILE_LINK_PATTERN = (
+    r"(?ai:\A\s*https?://(?:www\.)?steamcommunity\.com/"
+    r"(?:profiles/[0-9]{17}|id/[a-z0-9_-]+)/?(?:\?[^\s#]*)?\s*\Z)"
+)
 
 
 def _year_value(value: str, current_year: int) -> int:
@@ -64,6 +68,16 @@ def _explicit_steam_id(value: str) -> str:
         if 0 < code <= _UINT32_MAX:
             return str(_STEAM_ID_BASE_OFFSET + code)
     raise ValueError("请提供 17 位 SteamID64 或有效的数字好友代码")
+
+
+def parse_wall_target(args: str, group: Mapping, user_id: str) -> str:
+    value = args.strip()
+    if not value:
+        return _implicit_steam_id(group, user_id)
+    if value.isdecimal():
+        return _explicit_steam_id(value)
+    # Keep vanity IDs and profile URLs intact for playtime_wall.normalize_identifier.
+    return value
 
 
 def parse_replay_target(

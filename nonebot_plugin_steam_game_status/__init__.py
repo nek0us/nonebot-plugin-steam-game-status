@@ -33,7 +33,7 @@ from .card import (
 )
 from .avatar import normalize_steam_avatar_url, resolve_avatar_url
 from .replay import ReplayUnavailable, fetch_replay
-from .replay_target import REPLAY_LINK_PATTERN, parse_replay_target
+from .steam_target import PROFILE_LINK_PATTERN, REPLAY_LINK_PATTERN, parse_replay_target, parse_wall_target
 from .model import UserData, SafeResponse, create_group_data, get_group_member_ids_by_bots
 from .status_state import (
     HandledStatePersistenceError,
@@ -180,11 +180,12 @@ __plugin_meta__ = PluginMetadata(
             steam喜加一
             steam喜加一订阅
             steam喜加一退订
+            steam墙 [好友代码或SteamID64]
             steam回顾 [好友代码或SteamID64] [年份]
             steam帮助
 
         链接识别：
-            发送 Steam 商店或年度回顾链接
+            发送 Steam 商店、个人主页或年度回顾链接
     """,
     type="application",
     config=Config,
@@ -732,7 +733,7 @@ steam_command_alc = Alconna(
     Option("结束背景黑白", Args["status", str], alias=["结束图片背景黑白"], separators="", compact=True),
     Option("入库播报", Args["status", str], alias=["游戏库播报"], separators="", compact=True),
     Option("退群解绑", Args["status", str], separators="", compact=True),
-    Option("墙", Args["user", str], separators="", compact=True),
+    Option("墙", Args["user?", str], separators="", compact=True),
     Option("年度回顾", Args["replay?", AllParam(str)], alias=["回顾"], separators="", compact=True),
     Option("喜加一", Args["action", Optional[Literal["订阅", "退订"]]], separators="", compact=True),
     Option("帮助", alias=["help", "菜单", ".help"], separators="", compact=True),
@@ -1103,7 +1104,7 @@ async def steam_help_handle(matcher: Matcher):
         "屏蔽：steam屏蔽 游戏名、steam恢复 游戏名、steam排除列表\n"
         "入库：steam入库播报 开启/关闭\n"
         "订阅：steam喜加一、steam喜加一 订阅/退订、steam打折订阅 appid\n"
-        "工具：steam墙 7656...、steam回顾 [好友代码或SteamID64] [年份]\n"
+        "工具：steam墙 [好友代码或SteamID64]、steam回顾 [好友代码或SteamID64] [年份]\n"
         "高级：steam图片背景 开启/关闭、steam结束图片背景 开启/关闭、steam结束头像黑白 开启/关闭、steam结束背景黑白 开启/关闭\n"
         "退群解绑：steam退群解绑 开启/关闭\n"
     )
@@ -1145,10 +1146,9 @@ async def steam_replay_link_handle(target: MsgTarget, event: Event):
     await _send_replay(event.get_plaintext(), target, event)
 
 
-@steam_cmd.assign("墙")
-async def steam_wall(matcher: Matcher, user: Match[str]):
+async def _send_wall(identifier: str):
     try:
-        screenshot = await get_steam_playtime(str(user.result))
+        screenshot = await get_steam_playtime(identifier)
         await UniMessage.image(raw=screenshot).send()
     except SteamPlaytimeUnavailableError as e:
         logger.info(f"获取 Steam 游戏时长拼图不可用：{e}")
@@ -1156,7 +1156,30 @@ async def steam_wall(matcher: Matcher, user: Match[str]):
     except Exception as e:
         logger.warning(f"获取 Steam 游戏时长拼图出错：{e.args}")
         await UniMessage.text(f"获取 Steam 游戏时长拼图出错{config_steam.steam_tail_tone}，请稍后再试或检查日志").send()
-    await matcher.finish()
+
+
+@steam_cmd.assign("墙")
+async def steam_wall(target: MsgTarget, event: Event, user: Match[str]):
+    if not config_steam.steam_plugin_enabled:
+        return
+    try:
+        identifier = parse_wall_target(
+            str(user.result) if user.available else "", group_list.get(str(target.id), {}), event.get_user_id()
+        )
+    except ValueError as error:
+        await UniMessage.text(str(error)).send()
+        return
+    await _send_wall(identifier)
+
+
+steam_profile_link = on_regex(
+    PROFILE_LINK_PATTERN, rule=steam_link_rule, block=False, priority=config_steam.steam_command_priority
+)
+
+
+@steam_profile_link.handle()
+async def steam_profile_link_handle(event: Event):
+    await _send_wall(event.get_plaintext().strip())
 
 
 @steam_cmd.assign("打折订阅")

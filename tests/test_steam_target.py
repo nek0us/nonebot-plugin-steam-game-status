@@ -4,13 +4,15 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "nonebot_plugin_steam_game_status" / "replay_target.py"
-SPEC = importlib.util.spec_from_file_location("replay_target", MODULE_PATH)
+MODULE_PATH = Path(__file__).resolve().parents[1] / "nonebot_plugin_steam_game_status" / "steam_target.py"
+SPEC = importlib.util.spec_from_file_location("steam_target", MODULE_PATH)
 assert SPEC and SPEC.loader
-replay_target = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(replay_target)
-REPLAY_LINK_PATTERN = replay_target.REPLAY_LINK_PATTERN
-parse_replay_target = replay_target.parse_replay_target
+steam_target = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(steam_target)
+REPLAY_LINK_PATTERN = steam_target.REPLAY_LINK_PATTERN
+PROFILE_LINK_PATTERN = steam_target.PROFILE_LINK_PATTERN
+parse_replay_target = steam_target.parse_replay_target
+parse_wall_target = steam_target.parse_wall_target
 
 
 STEAM_ID = "76561197960265746"  # 76561197960265728 + int("012", 16)
@@ -121,6 +123,57 @@ class TestReplayTarget(unittest.TestCase):
         self.assertIsNotNone(matcher.search("https://s.team/y26/BCD"))
         self.assertIsNone(matcher.search(f"before https://s.team/y26/bcd {STEAM_ID}"))
         self.assertIsNone(matcher.search("https://evil.example/replay/76561197960265746/2026/"))
+
+    def test_wall_target_uses_unique_sender_binding_and_rejects_missing_or_multiple(self):
+        self.assertEqual(parse_wall_target("", GROUP, "sender"), STEAM_ID)
+        with self.assertRaisesRegex(ValueError, "未找到"):
+            parse_wall_target("", {}, "sender")
+        multiple = {
+            "user_list": [STEAM_ID, "76561197960265747"],
+            "steam_bind_initiators": {STEAM_ID: "sender", "76561197960265747": "sender"},
+        }
+        with self.assertRaisesRegex(ValueError, "多个"):
+            parse_wall_target("", multiple, "sender")
+
+    def test_wall_target_converts_friend_codes_and_preserves_ids_or_vanity(self):
+        base = 76561197960265728
+        self.assertEqual(parse_wall_target("1234", {}, "sender"), str(base + 1234))
+        self.assertEqual(parse_wall_target("12345", {}, "sender"), str(base + 12345))
+        self.assertEqual(parse_wall_target(STEAM_ID, {}, "sender"), STEAM_ID)
+        self.assertEqual(parse_wall_target("my-vanity_2", {}, "sender"), "my-vanity_2")
+        for value in ("0", "4294967296", "12345678901", "１２３４５"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_wall_target(value, {}, "sender")
+
+    def test_wall_target_preserves_full_profile_urls_for_downstream(self):
+        for url in (
+            "https://steamcommunity.com/profiles/76561198000000000/?l=schinese",
+            "http://www.steamcommunity.com/id/my-vanity_2?foo=bar",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(parse_wall_target(url, {}, "sender"), url)
+
+    def test_profile_link_pattern_matches_only_whole_supported_profile_links(self):
+        matcher = re.compile(PROFILE_LINK_PATTERN)
+        accepted = (
+            f"https://steamcommunity.com/profiles/{STEAM_ID}",
+            "http://www.steamcommunity.com/id/my-vanity_2/?l=schinese",
+            f"  https://steamcommunity.com/profiles/{STEAM_ID}?x=1  ",
+        )
+        for value in accepted:
+            with self.subTest(value=value):
+                self.assertIsNotNone(matcher.search(value))
+        rejected = (
+            f"https://evil.example/profiles/{STEAM_ID}",
+            f"https://steamcommunity.com.evil.example/profiles/{STEAM_ID}",
+            "https://steamcommunity.com/id/name.with.dot",
+            "https://steamcommunity.com/id/name/extra",
+            f"before https://steamcommunity.com/profiles/{STEAM_ID}",
+            f"https://steamcommunity.com/profiles/{STEAM_ID} trailing",
+        )
+        for value in rejected:
+            with self.subTest(value=value):
+                self.assertIsNone(matcher.search(value))
 
 
 if __name__ == "__main__":
