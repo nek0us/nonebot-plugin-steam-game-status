@@ -6,7 +6,7 @@ import asyncio
 
 from typing import Dict, List, Optional, Literal
 from nonebot import require
-from nonebot import on_notice
+from nonebot import on_notice, on_regex
 from nonebot.permission import SUPERUSER
 from nonebot.log import logger
 from nonebot.matcher import Matcher
@@ -32,6 +32,8 @@ from .card import (
     render_steam_card,
 )
 from .avatar import normalize_steam_avatar_url, resolve_avatar_url
+from .replay import ReplayUnavailable, fetch_replay
+from .replay_target import REPLAY_LINK_PATTERN, parse_replay_target
 from .model import UserData, SafeResponse, create_group_data, get_group_member_ids_by_bots
 from .status_state import (
     HandledStatePersistenceError,
@@ -178,10 +180,11 @@ __plugin_meta__ = PluginMetadata(
             steam喜加一
             steam喜加一订阅
             steam喜加一退订
+            steam回顾 [好友代码或SteamID64] [年份]
             steam帮助
 
         链接识别：
-            从商店复制链接
+            发送 Steam 商店或年度回顾链接
     """,
     type="application",
     config=Config,
@@ -730,6 +733,7 @@ steam_command_alc = Alconna(
     Option("入库播报", Args["status", str], alias=["游戏库播报"], separators="", compact=True),
     Option("退群解绑", Args["status", str], separators="", compact=True),
     Option("墙", Args["user", str], separators="", compact=True),
+    Option("年度回顾", Args["replay?", AllParam(str)], alias=["回顾"], separators="", compact=True),
     Option("喜加一", Args["action", Optional[Literal["订阅", "退订"]]], separators="", compact=True),
     Option("帮助", alias=["help", "菜单", ".help"], separators="", compact=True),
     Option("失联群列表", separators="", compact=True),
@@ -1099,10 +1103,46 @@ async def steam_help_handle(matcher: Matcher):
         "屏蔽：steam屏蔽 游戏名、steam恢复 游戏名、steam排除列表\n"
         "入库：steam入库播报 开启/关闭\n"
         "订阅：steam喜加一、steam喜加一 订阅/退订、steam打折订阅 appid\n"
-        "工具：steam墙 7656...\n"
+        "工具：steam墙 7656...、steam回顾 [好友代码或SteamID64] [年份]\n"
         "高级：steam图片背景 开启/关闭、steam结束图片背景 开启/关闭、steam结束头像黑白 开启/关闭、steam结束背景黑白 开启/关闭\n"
         "退群解绑：steam退群解绑 开启/关闭\n"
     )
+
+
+async def _send_replay(args: str, target: MsgTarget, event: Event):
+    try:
+        steam_id, year = parse_replay_target(args, group_list.get(str(target.id), {}), event.get_user_id())
+    except ValueError as error:
+        await UniMessage.text(str(error)).send()
+        return
+    try:
+        text, image = await fetch_replay(steam_id, year)
+    except ReplayUnavailable as error:
+        await UniMessage.text(str(error)).send()
+        return
+    except Exception as error:
+        logger.warning(f"获取 Steam 年度回顾失败：{type(error).__name__}")
+        await UniMessage.text("获取 Steam 年度回顾失败，请稍后再试").send()
+        return
+    message = UniMessage.image(raw=image).text("\n" + text) if image else UniMessage.text(text)
+    await message.send()
+
+
+@steam_cmd.assign("年度回顾")
+async def steam_replay_handle(target: MsgTarget, event: Event, replay: Match[List[str]]):
+    if config_steam.steam_plugin_enabled:
+        # AllParam may contain UniMessage Text segments, not just plain strings.
+        await _send_replay(" ".join(map(str, replay.result)) if replay.available else "", target, event)
+
+
+steam_replay_link = on_regex(
+    REPLAY_LINK_PATTERN, rule=steam_link_rule, block=False, priority=config_steam.steam_command_priority
+)
+
+
+@steam_replay_link.handle()
+async def steam_replay_link_handle(target: MsgTarget, event: Event):
+    await _send_replay(event.get_plaintext(), target, event)
 
 
 @steam_cmd.assign("墙")

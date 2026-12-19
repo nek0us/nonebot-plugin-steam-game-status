@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+body { margin:0; background:#0b1c25; color:#f7fcfa; font:26px "Microsoft YaHei",Arial,sans-serif }
+.hero,.panel,.game,.numbers,.section,.legend { position:relative; overflow:hidden }
+.hero { height:395px; background-color:#1d5046 }
+.name,.title,.number,.subtitle,.caption,.tag,.line,.value,.rank,.month,.key { position:absolute; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.name { top:61px; left:143px; width:325px; font-size:32px; font-weight:bold }
+.title { top:142px; left:43px; font-size:48px; line-height:82px; font-weight:bold }
+.subtitle { top:246px; left:46px; font-size:34px; color:#ddf8ec }
+.numbers { height:216px; background:#153831 }
+.numbers .half { position:absolute; top:0; width:500px; height:216px }
+.half .number { top:10px; font-size:73px; width:205px }
+.half .caption { top:29px; left:232px; font-size:29px; font-weight:bold; color:#fff }
+.half .tag { top:77px; left:232px; font-size:23px; color:#b4d2cf }
+.half .line { top:142px; left:44px; font-size:23px; color:#e2f2ed }
+.compare { position:relative; height:102px; background:#142d38 }
+.compare .line { left:44px; top:31px; font-size:26px; font-weight:bold }
+.compare .tag { left:775px; font-size:23px }
+.compare .bar { position:absolute; left:251px; width:476px; height:13px; background:#26444e }
+.compare .bar div { height:13px }
+.mix { position:relative; background:#142d38; height:188px }
+.mix .tag { font-size:23px; color:#b9d4d9 }
+.mix .value { font-size:33px; font-weight:bold }
+.device { position:relative; height:65px; background:#142d38 }
+.device .tag { top:15px; font-size:24px }
+.number { top:20px; left:44px; font-size:58px; font-weight:bold; color:#c6f578 }
+.caption { top:95px; left:44px; color:#c1d8d6; font-size:25px }
+.section { height:114px; }
+.section .line { top:40px; left:44px; font-size:36px; font-weight:bold }
+.section .tag { top:54px; right:44px; color:#9dbbc3; font-size:22px }
+.panel { height:370px; background:#142d38 }
+.month { top:244px; color:#acc8cd; text-align:center; width:76px; font-size:22px }
+.key { top:304px; width:232px; font-size:22px; line-height:32px }
+.genre { position:absolute; width:303px; overflow:hidden; white-space:nowrap; color:#d4eedf; font-size:28px; line-height:42px }
+.game { width:912px; margin:0 0 18px 44px; background-color:#162f3a; height:184px; border-radius:13px }
+.feature { height:403px; background-color:#22424b; background-repeat:no-repeat }
+.rank { left:31px; top:18px; font-size:23px; font-weight:bold }
+.game .line { left:31px; top:54px; width:805px; font-size:39px; font-weight:bold }
+.game .value { top:177px; left:31px; font-size:46px; font-weight:bold }
+.game .caption { top:239px; left:32px; color:#d7e6e6; font-size:22px }
+.note { position:absolute; top:108px; left:32px; width:755px; height:62px; line-height:31px; overflow:hidden; font-size:24px; color:#fff }
+.track { position:absolute; left:0; top:293px; width:912px; height:110px; background:#142d38 }
+.track div { position:absolute; font-size:23px; color:#d7e6e6; white-space:nowrap }
+.compact .line { top:22px; left:312px; width:575px; font-size:30px }
+.compact .tag { top:78px; left:312px; color:#c3d9dd; font-size:24px; width:585px }
+.compact .rank { top:126px; left:312px; font-size:22px; color:#8bdcc9 }
+.footer { margin:0 44px; padding:32px 0 46px; font-size:22px; color:#90adb8; line-height:34px }
+</style>
+</head>
+<body>
+<div class="hero"{% if banner %} style="background-image:url('{{ banner }}')"{% endif %}>
+    {% if avatar %}<img width="78" height="78" style="position:absolute;left:44px;top:44px;border-radius:39px" src="{{ avatar }}">{% endif %}
+    <div class="name"{% if not avatar %} style="left:44px"{% endif %}>{{ player.name or 'Steam 玩家' }}</div>
+    <div class="title"><span style="color:#c6f578">{{ player.year }}</span> STEAM 回顾</div>
+    <div class="subtitle">{% if chart %}全年游玩 {{ total_time }}{% else %}年度游戏足迹{% endif %}</div>
+</div>
+<div class="numbers">
+{% for number, label, facts, change in totals %}
+    <div class="half" style="left:{{ loop.index0 * 500 }}px;{% if loop.last %}background:#163b42{% endif %}">
+        <div class="number" style="color:{{ colors[loop.index0] }};{% if number > 9999 %}font-size:49px;top:27px{% endif %}">{{ number }}</div>
+        <div class="caption">{{ label }}</div>
+        <div class="tag">{{ change }}</div>
+        <div class="line">{{ facts }}</div>
+    </div>
+{% endfor %}
+</div>
+{% if comparisons or releases %}
+<div class="section">
+    <div class="line">比较结果</div>
+    {% if comparisons %}<div class="tag"><span style="color:#c6f578">■ 个人</span>　　 <span style="color:#95abff">■ Steam 中位数</span></div>{% endif %}
+</div>
+{% for label, current, median, current_width, median_width in comparisons %}
+<div class="compare">
+    <div class="line">{{ label }}</div>
+    <div class="bar" style="top:25px"><div style="width:{{ current_width }}px;background:#c6f578"></div></div>
+    <div class="bar" style="top:63px"><div style="width:{{ median_width }}px;background:#95abff"></div></div>
+    <div class="tag" style="top:14px;color:#c6f578">{{ current }}</div>
+    <div class="tag" style="top:52px;color:#b6c4ff">{{ median }}</div>
+</div>
+{% endfor %}
+{% if releases %}
+<div class="mix">
+    <div style="position:absolute;left:44px;top:10px;width:912px;height:1px;background:#35505c"></div>
+    <div class="tag" style="top:30px;left:44px">游戏时间占比</div>
+    <div class="tag" style="top:78px;left:44px">个人</div>
+    <div class="tag" style="top:126px;left:44px">Steam 全体玩家</div>
+    {% for label, current, steam in releases %}
+    {% set x = 323 + 228 * loop.index0 %}
+    <div class="tag" style="top:30px;left:{{ x }}px">{{ label }}</div>
+    <div class="value" style="top:69px;left:{{ x }}px;color:{{ colors[loop.index0] }}">{{ current }}%</div>
+    <div class="tag" style="top:126px;left:{{ x }}px">{{ steam }}%</div>
+    {% endfor %}
+</div>
+{% endif %}
+{% endif %}
+{% if chart %}
+<div class="section">
+    <div class="line">每月游戏时间</div>
+    <div class="tag">最活跃的月份　{{ peak_month }} 月 · {{ peak_time }}</div>
+</div>
+<div class="panel">
+    <img src="{{ chart }}" width="912" height="204" style="position:absolute;top:28px;left:44px">
+    {% for i in range(12) %}
+    <div class="month" style="left:{{ 44 + i * 76 }}px">{{ i + 1 }}月</div>
+    {% endfor %}
+    {% for row in rows[:3] %}
+    <div class="key" style="left:{{ 44 + loop.index0 * 251 }}px;color:{{ colors[loop.index0] }}">■ {{ row.game.name|truncate(10, true, '…', 0) }}</div>
+    {% endfor %}
+    {% if rows|length > 3 %}<div class="key" style="left:824px;width:154px;color:#a3b4c5">■ 其他游戏</div>{% endif %}
+</div>
+{% endif %}
+<div class="section">
+    <div class="line">年度游戏排行</div>
+    <div class="tag">按游玩时长排序　{{ rows|length }} / {{ player.games|length }}</div>
+</div>
+{% for row in rows %}
+{% set game = row.game %}
+{% if row.featured %}
+<div class="game feature"{% if row.cover %} style="background-image:url('{{ row.cover }}')"{% endif %}>
+    <div class="rank" style="color:{{ row.accent }}">#{{ "%02d"|format(loop.index) }}{% if row.badge %}　{{ row.badge }}{% endif %}{% if game.kind %}　{{ game.kind }}{% endif %}{% if game.achievements %}　解锁 {{ game.achievements }} 项成就{% endif %}{% if game.controller_share %}　手柄 {{ (game.controller_share / 100)|round(1) }}%{% endif %}</div>
+    <div class="line">{{ game.name }}</div>
+    <div class="note"{% if row.note|length > 26 %} style="font-size:22px"{% endif %}>{% if row.official %}<span style="color:{{ row.accent }}">STEAM　</span>{% endif %}{{ row.note|truncate(52, true, '…', 0) }}</div>
+    <div class="value" style="color:{{ row.accent }}">{{ row.percent }}</div>
+    <div class="caption">游戏时间占比</div>
+    <div class="value" style="left:273px">{{ game.sessions }}</div>
+    <div class="caption" style="left:274px">游玩次数</div>
+    {% if game.seconds %}
+    <div class="value" style="left:440px">{{ row.time.split(' ')[0] }}</div>
+    <div class="caption" style="left:440px">时长（{{ row.time.split(' ')[1] }}）</div>
+    {% endif %}
+    <div class="track">
+    {% if row.peak %}
+        {% for bar in row.trend %}
+        {% set x = 30 + loop.index0 * 34 %}
+        <div style="left:{{ x }}px;top:{{ 63 - bar }}px;width:23px;height:{{ bar or 2 }}px;background:{{ row.accent if bar else '#4a6372' }}"></div>
+        <div style="left:{{ x - 4 }}px;top:70px;width:31px;font-size:19px;text-align:center;color:#9dbac6">{{ loop.index }}</div>
+        {% endfor %}
+        <div style="left:474px;top:18px">{{ row.peak }} 月玩得最多 · {{ row.peak_time }}</div>
+    {% endif %}
+    {% if row.average and game.seconds %}<div style="left:474px;top:60px;color:#a7c1c9">平均每次 {{ row.average }}</div>{% endif %}
+    </div>
+</div>
+{% else %}
+<div class="game compact">
+    {% if row.cover %}<img width="270" height="154" style="position:absolute;left:15px;top:15px;border-radius:7px" src="{{ row.cover }}">{% else %}
+    <div class="number" style="top:54px;left:82px">#{{ loop.index }}</div>{% endif %}
+    <div class="line">{{ game.name }}</div>
+    <div class="tag">{{ row.percent }}　·　{{ game.sessions }} 次{% if game.seconds %}　·　{{ row.time }}{% endif %}</div>
+    <div class="rank">#{{ "%02d"|format(loop.index) }}　{{ game.kind }}{% if game.achievements %}　解锁 {{ game.achievements }} 项成就{% elif game.months|max %}　{{ game.months.index(game.months|max) + 1 }} 月玩得最多{% endif %}</div>
+</div>
+{% endif %}
+{% endfor %}
+{% if player.tags or extras %}
+<div class="section">
+    {% if player.tags %}<div class="line">玩出真我</div>{% endif %}
+    {% if extras %}<div class="line" style="left:{{ 535 if player.tags else 44 }}px">详细数据</div>{% endif %}
+</div>
+{% set panel_height = [412, extras|length * 54 + 64]|max %}
+<div class="panel" style="height:{{ panel_height }}px">
+    {% if radar %}
+    {% set y0 = (panel_height - 412) // 2 %}
+    <img width="232" height="232" src="{{ radar }}" style="position:absolute;top:{{ 90 + y0 }}px;left:134px">
+    {% for tag in player.tags %}
+    {% set x, y, align = [(115,34,'center'), (350,104,'left'), (350,254,'left'), (115,332,'center'), (6,254,'right'), (6,104,'right')][loop.index0] %}
+    <div class="genre" style="top:{{ y + y0 }}px;left:{{ x }}px;text-align:{{ align }};width:{{ 270 if align == 'center' else 144 }}px;font-size:{{ 20 if tag|length > 5 else 23 }}px">{{ tag }}</div>
+    {% endfor %}
+    {% elif player.tags %}
+    {% for tag in player.tags %}
+    <div class="genre" style="left:44px;top:{{ 36 + loop.index0 * 54 }}px">{{ tag }}</div>
+    {% endfor %}
+    {% endif %}
+    {% if player.tags and extras %}
+    <div style="position:absolute;left:501px;top:32px;height:{{ panel_height - 64 }}px;width:1px;background:#37525a"></div>
+    {% endif %}
+    {% for label, value in extras %}
+    {% set y = (panel_height - extras|length * 54) // 2 + 54 * loop.index0 %}
+    <div class="line" style="left:{{ 535 if player.tags else 44 }}px;top:{{ y }}px;font-size:24px;color:#ccdfe1">{{ label }}</div>
+    <div class="value" style="right:46px;top:{{ y - 3 }}px;font-size:28px;color:{{ '#c6f578' if value else '#81979e' }};font-weight:bold">{{ value }}</div>
+    {% endfor %}
+</div>
+{% endif %}
+{% if player.devices %}
+<div class="section">
+    <div class="line">游玩方式</div>
+    <div class="tag">同一款游戏可使用多种设备</div>
+</div>
+{% for device in player.devices %}
+{% if loop.first %}
+<div class="device" style="background:#1c4146;color:#b4d3d7">
+    <div class="tag" style="left:44px">设备 / 平台</div>
+    <div class="tag" style="left:267px">游戏数</div>
+    <div class="tag" style="left:405px">游玩次数</div>
+    <div class="tag" style="left:570px">时长占比</div>
+    <div class="tag" style="left:742px">玩得最多</div>
+</div>
+{% endif %}
+<div class="device">
+    <div class="tag" style="left:44px;color:#58dfcf;font-weight:bold">{{ device.name }}</div>
+    <div class="tag" style="left:267px">{{ device.games }} 款</div>
+    <div class="tag" style="left:405px">{{ device.sessions }} 次</div>
+    <div class="tag" style="left:570px">{{ "%g"|format(device.share / 100) }}%</div>
+    <div class="tag" style="left:742px;width:224px">{{ device.favorite or '—' }}</div>
+</div>
+{% endfor %}
+{% endif %}
+<div class="footer">STEAM REPLAY　/　{{ player.year }}　　数据来自 Steam 年度回顾{% if chart %} · 时长按每月记录汇总{% endif %}</div>
+</body>
+</html>

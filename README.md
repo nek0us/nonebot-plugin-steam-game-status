@@ -112,7 +112,7 @@ _✨ 在群内播报 Steam 游戏状态的 Nonebot 插件 ✨_
 | steam_owned_game_query_concurrency | 否 | 5 | int | 入库播报轮询并发上限 |
 | steam_owned_game_baseline_concurrency | 否 | 5 | int | 开启入库播报时建立游戏库基准的并发上限 |
 | steam_playtime_timeout_ms | 否 | 20000 | int | `steam墙` 数据获取和本地拼图的总等待超时，单位毫秒 |
-| steam_link_timeout_seconds | 否 | 15 | int | Steam 商店链接识别获取游戏详情的总等待超时，单位秒 |
+| steam_link_timeout_seconds | 否 | 15 | int | Steam 商店详情和年度回顾请求超时，单位秒 |
 
 ### 链接识别
 
@@ -335,6 +335,8 @@ pip install nonebot2[httpx]
 | steam折扣订阅 | 否 | 群聊 | 群员 |       后加游戏id，开启本群折扣推送        |    
 | steam折扣退订 | 否 | 群聊 | 群员 |       后加游戏id，开启本群折扣推送        |    
 | steam墙 | 否 | 群聊 | 群员 |       后加用户id，展示steam游玩时长拼图        |  
+| steam回顾/steam年度回顾 | 否 | 群聊 | 群员 | 后加 [好友代码或SteamID64] [年份]，默认查询自己绑定的账号 |
+| Steam 年度回顾链接 | 否 | 群聊/私聊 | 群员/好友 | 查看公开的年度回顾，支持分享短链 |
 | steam失联群列表 | 否 | 群聊/私聊 | 超管 |       展示与bot失联群聊列表        |    
 | steam失联群清理 | 否 | 群聊/私聊 | 超管 |       从存储中删除失联群聊相关绑定订阅(慎用)        |  
 | 任意steam商店链接 | 否 | 群聊/私聊 | 群员/好友 |       获取游戏信息        |  
